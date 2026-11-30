@@ -1,0 +1,32 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}QueryPilot{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'pagination/css/dashboard.css' %}" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <h1 class="logo">⚡ QueryPilot</h1>
+      <p class="tagline">Django Pagination &amp; Performance Toolkit</p>
+    </div>
+  </header>
+
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>QueryPilot — open-source Django pagination benchmark tool</p>
+    </div>
+  </footer>
+
+  <!-- Chart.js from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

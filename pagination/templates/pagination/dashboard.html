@@ -1,0 +1,175 @@
+{% extends "pagination/base.html" %}
+{% load static %}
+
+{% block title %}QueryPilot — Dashboard{% endblock %}
+
+{% block content %}
+
+<!-- ── Notification banner ─────────────────────────────────────────── -->
+<div id="notification" class="notification hidden" role="alert"></div>
+
+<!-- ── Loading overlay ─────────────────────────────────────────────── -->
+<div id="loading-overlay" class="loading-overlay hidden" aria-live="polite">
+  <div class="spinner"></div>
+  <span>Loading…</span>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════ -->
+<!--  SECTION 1 — Dataset controls                                     -->
+<!-- ══════════════════════════════════════════════════════════════════ -->
+<section class="card" id="section-dataset">
+  <h2>1. Dataset</h2>
+  <p class="muted">
+    Current rows in database: <strong id="order-count">{{ order_count }}</strong>
+  </p>
+
+  <div class="controls-row">
+    <label for="dataset-size-select">Generate orders:</label>
+    <select id="dataset-size-select">
+      <option value="1000">1,000</option>
+      <option value="10000">10,000</option>
+      <option value="50000">50,000</option>
+    </select>
+
+    <label class="checkbox-label">
+      <input type="checkbox" id="clear-before-generate" checked />
+      Clear existing data first
+    </label>
+
+    <button id="btn-generate" class="btn btn-primary">Generate</button>
+    <button id="btn-clear" class="btn btn-danger">Clear All</button>
+  </div>
+</section>
+
+<!-- ══════════════════════════════════════════════════════════════════ -->
+<!--  SECTION 2 — Pagination explorer                                  -->
+<!-- ══════════════════════════════════════════════════════════════════ -->
+<section class="card" id="section-pagination">
+  <h2>2. Pagination Explorer</h2>
+
+  <div class="controls-row">
+    <!-- Method toggle -->
+    <div class="method-toggle" role="group" aria-label="Pagination method">
+      <button id="btn-method-offset" class="btn btn-toggle active" data-method="offset">
+        OFFSET
+      </button>
+      <button id="btn-method-cursor" class="btn btn-toggle" data-method="cursor">
+        Cursor
+      </button>
+    </div>
+
+    <!-- Page size -->
+    <label for="page-size-select">Page size:</label>
+    <select id="page-size-select">
+      <option value="10">10</option>
+      <option value="20" selected>20</option>
+      <option value="50">50</option>
+      <option value="100">100</option>
+    </select>
+
+    <button id="btn-first" class="btn btn-secondary">⏮ First</button>
+  </div>
+
+  <!-- Order table -->
+  <div class="table-wrapper">
+    <table id="orders-table">
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Customer Name</th>
+          <th>Total Amount</th>
+          <th>Status</th>
+          <th>Created At</th>
+        </tr>
+      </thead>
+      <tbody id="orders-tbody">
+        <tr>
+          <td colspan="5" class="empty-state">Generate data to start exploring.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Pagination nav -->
+  <div class="pagination-nav" id="pagination-nav">
+    <button id="btn-prev" class="btn btn-secondary" disabled>← Previous</button>
+    <span id="pagination-info" class="pagination-info"></span>
+    <button id="btn-next" class="btn btn-secondary" disabled>Next →</button>
+  </div>
+
+  <!-- Query metrics -->
+  <div class="metrics-grid" id="metrics-grid">
+    <div class="metric-box">
+      <span class="metric-label">Execution time</span>
+      <span class="metric-value" id="metric-time">—</span>
+    </div>
+    <div class="metric-box">
+      <span class="metric-label">Method</span>
+      <span class="metric-value" id="metric-method">—</span>
+    </div>
+    <div class="metric-box">
+      <span class="metric-label">Records returned</span>
+      <span class="metric-value" id="metric-count">—</span>
+    </div>
+  </div>
+
+  <!-- SQL display -->
+  <details class="sql-details">
+    <summary>Show SQL query</summary>
+    <pre id="sql-display" class="sql-block">No query executed yet.</pre>
+  </details>
+</section>
+
+<!-- ══════════════════════════════════════════════════════════════════ -->
+<!--  SECTION 3 — Benchmark                                            -->
+<!-- ══════════════════════════════════════════════════════════════════ -->
+<section class="card" id="section-benchmark">
+  <h2>3. Benchmark</h2>
+  <p class="muted">
+    Compares OFFSET vs cursor at multiple page depths.  Uses warm-up runs
+    and reports median execution time over several iterations.
+  </p>
+
+  <div class="controls-row">
+    <label for="bench-dataset-size">Dataset size:</label>
+    <select id="bench-dataset-size">
+      <option value="1000">1,000</option>
+      <option value="10000">10,000</option>
+      <option value="50000">50,000</option>
+    </select>
+
+    <label for="bench-page-size">Page size:</label>
+    <select id="bench-page-size">
+      <option value="10">10</option>
+      <option value="20" selected>20</option>
+      <option value="50">50</option>
+      <option value="100">100</option>
+    </select>
+
+    <label for="bench-iterations">Iterations:</label>
+    <select id="bench-iterations">
+      <option value="3">3</option>
+      <option value="5" selected>5</option>
+      <option value="10">10</option>
+    </select>
+
+    <button id="btn-benchmark" class="btn btn-primary">Run Benchmark</button>
+  </div>
+
+  <div id="benchmark-results" class="hidden">
+    <div class="chart-wrapper">
+      <canvas id="benchmark-chart" aria-label="Benchmark comparison chart"></canvas>
+    </div>
+    <div id="benchmark-table-wrapper"></div>
+    <details class="limitations-details">
+      <summary>Benchmark limitations</summary>
+      <ul id="limitations-list"></ul>
+    </details>
+  </div>
+</section>
+
+{% endblock %}
+
+{% block scripts %}
+<script src="{% static 'pagination/js/dashboard.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,286 @@
+"""
+Views for QueryPilot.
+
+All views are class-based.  API views return JsonResponse; the dashboard
+returns a rendered template.
+
+Input validation lives here; all pagination and benchmark logic is delegated
+to paginator.py and benchmark.py respectively.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import traceback
+
+from django.http import JsonResponse
+from django.utils.decorators import method_decorator
+from django.views import View
+from django.views.decorators.csrf import csrf_exempt
+from django.views.generic import TemplateView
+
+from pagination.benchmark import (
+    VALID_DATASET_SIZES,
+    MAX_ITERATIONS,
+    MIN_ITERATIONS,
+    DEFAULT_ITERATIONS,
+    DEFAULT_PAGE_DEPTHS,
+    BenchmarkEngine,
+    DatasetMismatch,
+)
+from pagination.models import Order
+from pagination.paginator import BadCursor, CursorPaginator, OffsetPaginator, VALID_PAGE_SIZES
+from pagination.serializers import (
+    serialize_benchmark_result,
+    serialize_cursor_page,
+    serialize_offset_page,
+)
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _error(code: str, detail: str = "", status: int = 400) -> JsonResponse:
+    body: dict = {"error": code}
+    if detail:
+        body["detail"] = detail
+    return JsonResponse(body, status=status)
+
+
+def _parse_json_body(request) -> tuple[dict | None, JsonResponse | None]:
+    """Parse a JSON request body.  Returns (data, None) or (None, error_response)."""
+    if not request.body:
+        return {}, None
+    try:
+        data = json.loads(request.body)
+        if not isinstance(data, dict):
+            return None, _error("invalid_json", "Request body must be a JSON object.")
+        return data, None
+    except json.JSONDecodeError as exc:
+        return None, _error("invalid_json", str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Dashboard
+# ---------------------------------------------------------------------------
+
+class DashboardView(TemplateView):
+    template_name = "pagination/dashboard.html"
+
+    def get_context_data(self, **kwargs) -> dict:
+        ctx = super().get_context_data(**kwargs)
+        ctx["order_count"] = Order.objects.count()
+        return ctx
+
+
+# ---------------------------------------------------------------------------
+# OFFSET pagination API
+# ---------------------------------------------------------------------------
+
+class OffsetAPIView(View):
+    """GET /api/orders/offset/?page=1&page_size=20"""
+
+    def get(self, request) -> JsonResponse:
+        # --- page ---
+        try:
+            page = int(request.GET.get("page", 1))
+        except (TypeError, ValueError):
+            return _error("invalid_page", "page must be an integer.")
+        if page < 1:
+            return _error("invalid_page", "page must be >= 1.")
+
+        # --- page_size ---
+        try:
+            page_size = int(request.GET.get("page_size", 20))
+        except (TypeError, ValueError):
+            return _error("invalid_page_size", f"page_size must be one of {list(VALID_PAGE_SIZES)}.")
+        if page_size not in VALID_PAGE_SIZES:
+            return _error("invalid_page_size", f"page_size must be one of {list(VALID_PAGE_SIZES)}.")
+
+        paginator = OffsetPaginator(Order.objects.all(), page_size=page_size)
+        offset_page = paginator.get_page(page)
+        return JsonResponse(serialize_offset_page(offset_page))
+
+
+# ---------------------------------------------------------------------------
+# Cursor pagination API
+# ---------------------------------------------------------------------------
+
+class CursorAPIView(View):
+    """GET /api/orders/cursor/?cursor=<token>&direction=next&page_size=20"""
+
+    def get(self, request) -> JsonResponse:
+        cursor_token: str | None = request.GET.get("cursor") or None
+        direction: str = request.GET.get("direction", "next")
+
+        if direction not in ("next", "prev"):
+            return _error("invalid_direction", "direction must be 'next' or 'prev'.")
+
+        # --- page_size ---
+        try:
+            page_size = int(request.GET.get("page_size", 20))
+        except (TypeError, ValueError):
+            return _error("invalid_page_size", f"page_size must be one of {list(VALID_PAGE_SIZES)}.")
+        if page_size not in VALID_PAGE_SIZES:
+            return _error("invalid_page_size", f"page_size must be one of {list(VALID_PAGE_SIZES)}.")
+
+        paginator = CursorPaginator(Order.objects.all(), page_size=page_size)
+        try:
+            cursor_page = paginator.get_page(cursor=cursor_token, direction=direction)
+        except BadCursor:
+            return _error("invalid_cursor")
+
+        return JsonResponse(serialize_cursor_page(cursor_page))
+
+
+# ---------------------------------------------------------------------------
+# Data generation API
+# ---------------------------------------------------------------------------
+
+@method_decorator(csrf_exempt, name="dispatch")
+class GenerateAPIView(View):
+    """POST /api/data/generate/  body: {"count": N, "clear": bool}"""
+
+    def post(self, request) -> JsonResponse:
+        data, err = _parse_json_body(request)
+        if err:
+            return err
+
+        # --- count ---
+        count = data.get("count")
+        if count is None:
+            return _error("invalid_count", "count is required.")
+        try:
+            count = int(count)
+        except (TypeError, ValueError):
+            return _error("invalid_count", "count must be an integer.")
+        if count not in VALID_DATASET_SIZES:
+            return _error("invalid_count", f"count must be one of {list(VALID_DATASET_SIZES)}.")
+
+        # --- clear ---
+        clear = bool(data.get("clear", False))
+
+        if clear:
+            Order.objects.all().delete()
+
+        # Bulk-create in batches of 1000.
+        from pagination.management.commands.generate_orders import (
+            _random_amount,
+            _random_name,
+            _random_status,
+        )
+
+        BATCH = 1000
+        created = 0
+        batch: list[Order] = []
+        for _ in range(count):
+            batch.append(
+                Order(
+                    customer_name=_random_name(),
+                    total_amount=_random_amount(),
+                    status=_random_status(),
+                )
+            )
+            if len(batch) >= BATCH:
+                Order.objects.bulk_create(batch)
+                created += len(batch)
+                batch = []
+        if batch:
+            Order.objects.bulk_create(batch)
+            created += len(batch)
+
+        total = Order.objects.count()
+        return JsonResponse({"created": created, "total": total})
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class ClearAPIView(View):
+    """DELETE /api/data/clear/"""
+
+    def delete(self, request) -> JsonResponse:
+        deleted, _ = Order.objects.all().delete()
+        return JsonResponse({"deleted": deleted})
+
+
+# ---------------------------------------------------------------------------
+# Benchmark API
+# ---------------------------------------------------------------------------
+
+@method_decorator(csrf_exempt, name="dispatch")
+class BenchmarkAPIView(View):
+    """POST /api/benchmark/"""
+
+    def post(self, request) -> JsonResponse:
+        data, err = _parse_json_body(request)
+        if err:
+            return err
+
+        # --- dataset_size ---
+        dataset_size = data.get("dataset_size")
+        if dataset_size is None:
+            return _error("invalid_dataset_size", "dataset_size is required.")
+        try:
+            dataset_size = int(dataset_size)
+        except (TypeError, ValueError):
+            return _error("invalid_dataset_size", f"dataset_size must be one of {list(VALID_DATASET_SIZES)}.")
+        if dataset_size not in VALID_DATASET_SIZES:
+            return _error("invalid_dataset_size", f"dataset_size must be one of {list(VALID_DATASET_SIZES)}.")
+
+        # --- page_size ---
+        try:
+            page_size = int(data.get("page_size", 20))
+        except (TypeError, ValueError):
+            return _error("invalid_page_size", f"page_size must be one of {list(VALID_PAGE_SIZES)}.")
+        if page_size not in VALID_PAGE_SIZES:
+            return _error("invalid_page_size", f"page_size must be one of {list(VALID_PAGE_SIZES)}.")
+
+        # --- page_depths ---
+        page_depths_raw = data.get("page_depths", DEFAULT_PAGE_DEPTHS)
+        if not isinstance(page_depths_raw, list):
+            return _error("invalid_page_depths", "page_depths must be a list of integers.")
+        try:
+            page_depths = [int(d) for d in page_depths_raw]
+        except (TypeError, ValueError):
+            return _error("invalid_page_depths", "page_depths must be a list of integers.")
+        if any(d < 1 for d in page_depths):
+            return _error("invalid_page_depths", "All page_depths must be >= 1.")
+
+        # --- iterations ---
+        try:
+            iterations = int(data.get("iterations", DEFAULT_ITERATIONS))
+        except (TypeError, ValueError):
+            return _error("invalid_iterations", f"iterations must be between {MIN_ITERATIONS} and {MAX_ITERATIONS}.")
+        if not (MIN_ITERATIONS <= iterations <= MAX_ITERATIONS):
+            return _error(
+                "invalid_iterations",
+                f"iterations must be between {MIN_ITERATIONS} and {MAX_ITERATIONS}.",
+            )
+
+        # --- run benchmark ---
+        try:
+            engine = BenchmarkEngine(
+                dataset_size=dataset_size,
+                page_size=page_size,
+                page_depths=page_depths,
+                iterations=iterations,
+            )
+        except DatasetMismatch as exc:
+            return JsonResponse(
+                {
+                    "error": "dataset_mismatch",
+                    "current_count": exc.current_count,
+                    "requested": exc.requested,
+                },
+                status=409,
+            )
+
+        try:
+            result = engine.run()
+        except Exception:
+            logger.error("Benchmark failed:\n%s", traceback.format_exc())
+            return _error("internal_error", status=500)
+
+        return JsonResponse(serialize_benchmark_result(result))
