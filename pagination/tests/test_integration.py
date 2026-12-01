@@ -568,3 +568,23 @@ class TestBenchmarkWithNewMethods:
             assert btn_id in html
         for method in ("offset", "cursor", "keyset", "countless"):
             assert f'name="bench-method" value="{method}"' in html
+
+    def test_dashboard_renders_redesigned_views_and_controls(self, client, db):
+        res = client.get("/")
+        assert res.status_code == 200
+        html = res.content.decode()
+        for el_id in (
+            "app-sidebar",
+            "btn-theme-toggle",
+            "view-overview",
+            "view-benchmark",
+            "view-docs",
+            "view-about",
+            "keyset-ordering-select",
+            "benchmark-chart",
+            "benchmark-query-chart",
+            "btn-chart-bar",
+            "btn-chart-line",
+        ):
+            assert el_id in html
+        assert 'name="bench-depth"' in html

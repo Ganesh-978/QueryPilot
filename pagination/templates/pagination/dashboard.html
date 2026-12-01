@@ -1,200 +1,644 @@
 {% extends "pagination/base.html" %}
 {% load static %}
 
-{% block title %}QueryPilot — Dashboard{% endblock %}
+{% block title %}QueryPilot Lab — Pagination & Benchmark Console{% endblock %}
 
 {% block content %}
 
-<!-- ── Notification banner ─────────────────────────────────────────── -->
-<div id="notification" class="notification hidden" role="alert"></div>
-
-<!-- ── Loading overlay ─────────────────────────────────────────────── -->
-<div id="loading-overlay" class="loading-overlay hidden" aria-live="polite">
-  <div class="spinner"></div>
-  <span>Loading…</span>
+<!-- Global Notification Banner -->
+<div id="notification" class="notification hidden" role="alert" aria-live="polite">
+  <span id="notification-text"></span>
+  <button id="btn-notification-dismiss" type="button" class="notification-close" aria-label="Dismiss notification">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="18" y1="6" x2="6" y2="18"></line>
+      <line x1="6" y1="6" x2="18" y2="18"></line>
+    </svg>
+  </button>
 </div>
 
-<!-- ══════════════════════════════════════════════════════════════════ -->
-<!--  SECTION 1 — Dataset controls                                     -->
-<!-- ══════════════════════════════════════════════════════════════════ -->
-<section class="card" id="section-dataset">
-  <h2>1. Dataset</h2>
-  <p class="muted">
-    Current rows in database: <strong id="order-count">{{ order_count }}</strong>
-  </p>
+<!-- Loading Overlay -->
+<div id="loading-overlay" class="loading-overlay hidden" role="status" aria-live="polite">
+  <div class="loading-card">
+    <div class="spinner" aria-hidden="true"></div>
+    <span id="loading-text">Running query…</span>
+  </div>
+</div>
 
-  <div class="controls-row">
-    <label for="dataset-size-select">Generate orders:</label>
-    <select id="dataset-size-select">
-      <option value="1000">1,000</option>
-      <option value="10000">10,000</option>
-      <option value="50000">50,000</option>
-    </select>
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!-- VIEW 1: OVERVIEW (Dataset, Strategy Comparison, Live Explorer)            -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<section id="view-overview" class="view-section active" aria-labelledby="overview-heading">
+  <div class="section-header">
+    <div>
+      <h2 id="overview-heading" class="section-title">Overview &amp; Pagination Explorer</h2>
+      <p class="section-subtitle">
+        Inspect live SQL queries, cursor tokens, and execution timing across all four pagination strategies.
+      </p>
+    </div>
+    <button type="button" class="btn btn-secondary" data-nav="benchmark">
+      Open Benchmark Lab
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="5" y1="12" x2="19" y2="12"></line>
+        <polyline points="12 5 19 12 12 19"></polyline>
+      </svg>
+    </button>
+  </div>
 
-    <label class="checkbox-label">
-      <input type="checkbox" id="clear-before-generate" checked />
-      Clear existing data first
-    </label>
+  <!-- Overview KPI Metric Cards (strictly backed by live state) -->
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-header">
+        <span class="kpi-label">Dataset Size</span>
+        <span class="kpi-tag">SQLite</span>
+      </div>
+      <div class="kpi-value tabular-nums" id="order-count">{{ order_count }}</div>
+      <div class="kpi-sub">Rows in <code>pagination_order</code></div>
+    </div>
 
-    <button id="btn-generate" class="btn btn-primary">Generate</button>
-    <button id="btn-clear" class="btn btn-danger">Clear All</button>
+    <div class="kpi-card">
+      <div class="kpi-header">
+        <span class="kpi-label">Selected Strategy</span>
+        <span class="kpi-tag" id="kpi-strategy-count-badge">Uses COUNT</span>
+      </div>
+      <div class="kpi-value" id="kpi-strategy-name">OFFSET / LIMIT</div>
+      <div class="kpi-sub" id="kpi-strategy-desc">Page-number offset with exact count</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header">
+        <span class="kpi-label">Last Query Latency</span>
+        <span class="kpi-tag">API</span>
+      </div>
+      <div class="kpi-value tabular-nums" id="kpi-last-latency">—</div>
+      <div class="kpi-sub" id="kpi-last-records">No page fetched yet</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header">
+        <span class="kpi-label">Benchmark Status</span>
+        <span class="kpi-tag" id="kpi-bench-tag">Ready</span>
+      </div>
+      <div class="kpi-value" id="kpi-bench-status">Not run</div>
+      <div class="kpi-sub" id="kpi-bench-sub">Configure &amp; run in Benchmark Lab</div>
+    </div>
+  </div>
+
+  <!-- Dataset Management Card -->
+  <div class="panel" id="section-dataset">
+    <div class="panel-header">
+      <div>
+        <h3 class="panel-title">Dataset Generator</h3>
+        <p class="panel-desc">Seed or clear synthetic <code>Order</code> rows in the local SQLite database.</p>
+      </div>
+    </div>
+    <div class="panel-body controls-bar">
+      <div class="control-group">
+        <label for="dataset-size-select" class="control-label">Batch size</label>
+        <select id="dataset-size-select" class="select-input">
+          <option value="1000">1,000 rows</option>
+          <option value="10000">10,000 rows</option>
+          <option value="50000">50,000 rows</option>
+        </select>
+      </div>
+
+      <label class="checkbox-pill">
+        <input type="checkbox" id="clear-before-generate" checked />
+        <span>Replace existing rows</span>
+      </label>
+
+      <div class="control-actions">
+        <button id="btn-generate" type="button" class="btn btn-primary">Generate Dataset</button>
+        <button id="btn-clear" type="button" class="btn btn-danger-ghost">Clear All</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Strategy Comparison Selector Cards -->
+  <div class="panel" id="section-pagination">
+    <div class="panel-header">
+      <div>
+        <h3 class="panel-title">Pagination Strategy Comparison</h3>
+        <p class="panel-desc">Select a strategy to inspect its SQL query, pagination controls, and response metrics.</p>
+      </div>
+      <div class="explorer-toolbar">
+        <div class="control-group" id="keyset-ordering-group" hidden>
+          <label for="keyset-ordering-select" class="control-label">Ordering</label>
+          <select id="keyset-ordering-select" class="select-input">
+            <option value="id" selected>id (ASC)</option>
+            <option value="-id">-id (DESC)</option>
+            <option value="created_at,id">created_at, id</option>
+            <option value="-created_at,id">-created_at, id</option>
+            <option value="-created_at,-id">-created_at, -id</option>
+            <option value="created_at,-id">created_at, -id</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="page-size-select" class="control-label">Page size</label>
+          <select id="page-size-select" class="select-input">
+            <option value="10">10</option>
+            <option value="20" selected>20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+        </div>
+
+        <button id="btn-first" type="button" class="btn btn-secondary">First Page</button>
+      </div>
+    </div>
+
+    <div class="strategy-grid" role="group" aria-label="Pagination method">
+      <button id="btn-method-offset" type="button" class="strategy-card active" data-method="offset" aria-pressed="true">
+        <div class="strategy-card-top">
+          <span class="strategy-dot strategy-dot-offset" aria-hidden="true"></span>
+          <span class="strategy-name">OFFSET / LIMIT</span>
+          <span class="strategy-badge">2 queries</span>
+        </div>
+        <p class="strategy-summary">Conventional page-number pagination with an exact <code>COUNT(*)</code> query.</p>
+        <div class="strategy-endpoint">GET /api/orders/offset/</div>
+      </button>
+
+      <button id="btn-method-cursor" type="button" class="strategy-card" data-method="cursor" aria-pressed="false">
+        <div class="strategy-card-top">
+          <span class="strategy-dot strategy-dot-cursor" aria-hidden="true"></span>
+          <span class="strategy-name">Cursor (ID)</span>
+          <span class="strategy-badge">1 query</span>
+        </div>
+        <p class="strategy-summary">Legacy single-column signed <code>id</code> bookmark using <code>LIMIT + 1</code>.</p>
+        <div class="strategy-endpoint">GET /api/orders/cursor/</div>
+      </button>
+
+      <button id="btn-method-keyset" type="button" class="strategy-card" data-method="keyset" aria-pressed="false">
+        <div class="strategy-card-top">
+          <span class="strategy-dot strategy-dot-keyset" aria-hidden="true"></span>
+          <span class="strategy-name">Keyset</span>
+          <span class="strategy-badge">Core · 1 query</span>
+        </div>
+        <p class="strategy-summary">QueryPilot Core multi-column deterministic keyset with v2 signed tokens.</p>
+        <div class="strategy-endpoint">GET /api/orders/keyset/</div>
+      </button>
+
+      <button id="btn-method-countless" type="button" class="strategy-card" data-method="countless" aria-pressed="false">
+        <div class="strategy-card-top">
+          <span class="strategy-dot strategy-dot-countless" aria-hidden="true"></span>
+          <span class="strategy-name">Countless</span>
+          <span class="strategy-badge">Core · 1 query</span>
+        </div>
+        <p class="strategy-summary">QueryPilot Core page-number offset without <code>COUNT(*)</code> via <code>LIMIT + 1</code>.</p>
+        <div class="strategy-endpoint">GET /api/orders/countless/</div>
+      </button>
+    </div>
+
+    <!-- Explorer Table -->
+    <div class="table-wrapper">
+      <table id="orders-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Customer Name</th>
+            <th>Total Amount</th>
+            <th>Status</th>
+            <th>Created At</th>
+          </tr>
+        </thead>
+        <tbody id="orders-tbody">
+          <tr>
+            <td colspan="5" class="empty-state">No rows loaded. Generate sample data above to start exploring.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Pagination Bar -->
+    <div class="pagination-bar" id="pagination-nav">
+      <button id="btn-prev" type="button" class="btn btn-secondary" disabled>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="15 18 9 12 15 6"></polyline>
+        </svg>
+        Previous
+      </button>
+      <span id="pagination-info" class="pagination-info tabular-nums">Generate data to begin</span>
+      <button id="btn-next" type="button" class="btn btn-secondary" disabled>
+        Next
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 18 15 12 9 6"></polyline>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Live Explorer Query Metrics -->
+    <div class="metrics-grid" id="metrics-grid">
+      <div class="metric-box">
+        <span class="metric-label">Execution Time</span>
+        <span class="metric-value tabular-nums" id="metric-time">—</span>
+      </div>
+      <div class="metric-box">
+        <span class="metric-label">Method</span>
+        <span class="metric-value" id="metric-method">—</span>
+      </div>
+      <div class="metric-box">
+        <span class="metric-label">Records Returned</span>
+        <span class="metric-value tabular-nums" id="metric-count">—</span>
+      </div>
+      <div class="metric-box">
+        <span class="metric-label">Total Count</span>
+        <span class="metric-value tabular-nums" id="metric-total">—</span>
+      </div>
+    </div>
+
+    <!-- Generated SQL Panel -->
+    <div class="sql-panel">
+      <div class="sql-panel-header">
+        <span class="sql-panel-title">Executed SQL</span>
+        <button id="btn-copy-sql" type="button" class="btn btn-ghost-sm">Copy SQL</button>
+      </div>
+      <pre id="sql-display" class="sql-block">No query executed yet.</pre>
+    </div>
   </div>
 </section>
 
-<!-- ══════════════════════════════════════════════════════════════════ -->
-<!--  SECTION 2 — Pagination explorer                                  -->
-<!-- ══════════════════════════════════════════════════════════════════ -->
-<section class="card" id="section-pagination">
-  <h2>2. Pagination Explorer</h2>
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!-- VIEW 2: BENCHMARK LAB                                                      -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<section id="view-benchmark" class="view-section" aria-labelledby="benchmark-heading" hidden>
+  <div class="section-header">
+    <div>
+      <h2 id="benchmark-heading" class="section-title">Benchmark Lab</h2>
+      <p class="section-subtitle">
+        Measure median, min, max execution time and SQL query counts across selectable pagination strategies and page depths.
+      </p>
+    </div>
+  </div>
 
-  <div class="controls-row">
-    <!-- Method toggle -->
-    <div class="method-toggle" role="group" aria-label="Pagination method">
-      <button id="btn-method-offset" class="btn btn-toggle active" data-method="offset">
-        OFFSET
+  <!-- Benchmark Controls Panel -->
+  <div class="panel" id="section-benchmark">
+    <div class="panel-header">
+      <div>
+        <h3 class="panel-title">Benchmark Configuration</h3>
+        <p class="panel-desc">Dataset size must match the current rows in SQLite (HTTP 409 otherwise).</p>
+      </div>
+      <button id="btn-benchmark" type="button" class="btn btn-primary">
+        Run Benchmark
       </button>
-      <button id="btn-method-cursor" class="btn btn-toggle" data-method="cursor">
-        Cursor (ID)
-      </button>
-      <button id="btn-method-keyset" class="btn btn-toggle" data-method="keyset">
-        Keyset
-      </button>
-      <button id="btn-method-countless" class="btn btn-toggle" data-method="countless">
-        Countless
-      </button>
     </div>
 
-    <!-- Page size -->
-    <label for="page-size-select">Page size:</label>
-    <select id="page-size-select">
-      <option value="10">10</option>
-      <option value="20" selected>20</option>
-      <option value="50">50</option>
-      <option value="100">100</option>
-    </select>
+    <div class="panel-body benchmark-controls-grid">
+      <!-- Strategy Selection -->
+      <div class="control-block">
+        <span class="control-label">Strategies to compare</span>
+        <div class="chip-group" role="group" aria-label="Benchmark strategies">
+          <label class="chip-check">
+            <input type="checkbox" name="bench-method" value="offset" checked />
+            <span class="chip-check-body">
+              <span class="strategy-dot strategy-dot-offset" aria-hidden="true"></span>
+              OFFSET
+            </span>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" name="bench-method" value="cursor" checked />
+            <span class="chip-check-body">
+              <span class="strategy-dot strategy-dot-cursor" aria-hidden="true"></span>
+              Cursor (ID)
+            </span>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" name="bench-method" value="keyset" checked />
+            <span class="chip-check-body">
+              <span class="strategy-dot strategy-dot-keyset" aria-hidden="true"></span>
+              Keyset
+            </span>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" name="bench-method" value="countless" checked />
+            <span class="chip-check-body">
+              <span class="strategy-dot strategy-dot-countless" aria-hidden="true"></span>
+              Countless
+            </span>
+          </label>
+        </div>
+      </div>
 
-    <button id="btn-first" class="btn btn-secondary">⏮ First</button>
-  </div>
+      <!-- Page Depths Selection -->
+      <div class="control-block">
+        <span class="control-label">Page depths</span>
+        <div class="chip-group" role="group" aria-label="Page depths">
+          <label class="chip-check">
+            <input type="checkbox" name="bench-depth" value="1" checked />
+            <span class="chip-check-body tabular-nums">Page 1</span>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" name="bench-depth" value="10" checked />
+            <span class="chip-check-body tabular-nums">Page 10</span>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" name="bench-depth" value="50" checked />
+            <span class="chip-check-body tabular-nums">Page 50</span>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" name="bench-depth" value="100" checked />
+            <span class="chip-check-body tabular-nums">Page 100</span>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" name="bench-depth" value="250" />
+            <span class="chip-check-body tabular-nums">Page 250</span>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" name="bench-depth" value="500" />
+            <span class="chip-check-body tabular-nums">Page 500</span>
+          </label>
+        </div>
+      </div>
 
-  <!-- Order table -->
-  <div class="table-wrapper">
-    <table id="orders-table">
-      <thead>
-        <tr>
-          <th>ID</th>
-          <th>Customer Name</th>
-          <th>Total Amount</th>
-          <th>Status</th>
-          <th>Created At</th>
-        </tr>
-      </thead>
-      <tbody id="orders-tbody">
-        <tr>
-          <td colspan="5" class="empty-state">Generate data to start exploring.</td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
+      <!-- Numeric Parameters -->
+      <div class="control-row-compact">
+        <div class="control-group">
+          <label for="bench-dataset-size" class="control-label">Dataset size</label>
+          <select id="bench-dataset-size" class="select-input">
+            <option value="1000">1,000</option>
+            <option value="10000">10,000</option>
+            <option value="50000">50,000</option>
+          </select>
+        </div>
 
-  <!-- Pagination nav -->
-  <div class="pagination-nav" id="pagination-nav">
-    <button id="btn-prev" class="btn btn-secondary" disabled>← Previous</button>
-    <span id="pagination-info" class="pagination-info"></span>
-    <button id="btn-next" class="btn btn-secondary" disabled>Next →</button>
-  </div>
+        <div class="control-group">
+          <label for="bench-page-size" class="control-label">Page size</label>
+          <select id="bench-page-size" class="select-input">
+            <option value="10">10</option>
+            <option value="20" selected>20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+        </div>
 
-  <!-- Query metrics -->
-  <div class="metrics-grid" id="metrics-grid">
-    <div class="metric-box">
-      <span class="metric-label">Execution time</span>
-      <span class="metric-value" id="metric-time">—</span>
+        <div class="control-group">
+          <label for="bench-iterations" class="control-label">Iterations</label>
+          <select id="bench-iterations" class="select-input">
+            <option value="3">3</option>
+            <option value="5" selected>5</option>
+            <option value="10">10</option>
+            <option value="20">20</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="bench-mismatch-hint" class="inline-hint hidden" role="status"></div>
     </div>
-    <div class="metric-box">
-      <span class="metric-label">Method</span>
-      <span class="metric-value" id="metric-method">—</span>
-    </div>
-    <div class="metric-box">
-      <span class="metric-label">Records returned</span>
-      <span class="metric-value" id="metric-count">—</span>
-    </div>
-    <div class="metric-box">
-      <span class="metric-label">Total count</span>
-      <span class="metric-value" id="metric-total">—</span>
-    </div>
   </div>
 
-  <!-- SQL display -->
-  <details class="sql-details">
-    <summary>Show SQL query</summary>
-    <pre id="sql-display" class="sql-block">No query executed yet.</pre>
-  </details>
-</section>
-
-<!-- ══════════════════════════════════════════════════════════════════ -->
-<!--  SECTION 3 — Benchmark                                            -->
-<!-- ══════════════════════════════════════════════════════════════════ -->
-<section class="card" id="section-benchmark">
-  <h2>3. Benchmark</h2>
-  <p class="muted">
-    Compares OFFSET, Cursor (ID), Keyset, and Countless pagination at multiple page depths.
-    Uses warm-up runs and reports median execution time over several iterations.
-  </p>
-
-  <div class="controls-row" role="group" aria-label="Benchmark strategies">
-    <label>Strategies:</label>
-    <label class="checkbox-label">
-      <input type="checkbox" name="bench-method" value="offset" checked />
-      OFFSET
-    </label>
-    <label class="checkbox-label">
-      <input type="checkbox" name="bench-method" value="cursor" checked />
-      Cursor (ID)
-    </label>
-    <label class="checkbox-label">
-      <input type="checkbox" name="bench-method" value="keyset" checked />
-      Keyset
-    </label>
-    <label class="checkbox-label">
-      <input type="checkbox" name="bench-method" value="countless" checked />
-      Countless
-    </label>
+  <!-- Empty state before first benchmark -->
+  <div id="benchmark-empty" class="empty-panel">
+    <div class="empty-panel-icon" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="20" x2="18" y2="10"></line>
+        <line x1="12" y1="20" x2="12" y2="4"></line>
+        <line x1="6" y1="20" x2="6" y2="14"></line>
+      </svg>
+    </div>
+    <h3>No benchmark results yet</h3>
+    <p>
+      Select strategies, page depths, and iterations above, then click <strong>Run Benchmark</strong>.
+      Each run performs a discarded warm-up, timed iterations, and an isolated <code>CaptureQueriesContext</code> query count.
+    </p>
   </div>
 
-  <div class="controls-row">
-    <label for="bench-dataset-size">Dataset size:</label>
-    <select id="bench-dataset-size">
-      <option value="1000">1,000</option>
-      <option value="10000">10,000</option>
-      <option value="50000">50,000</option>
-    </select>
-
-    <label for="bench-page-size">Page size:</label>
-    <select id="bench-page-size">
-      <option value="10">10</option>
-      <option value="20" selected>20</option>
-      <option value="50">50</option>
-      <option value="100">100</option>
-    </select>
-
-    <label for="bench-iterations">Iterations:</label>
-    <select id="bench-iterations">
-      <option value="3">3</option>
-      <option value="5" selected>5</option>
-      <option value="10">10</option>
-    </select>
-
-    <button id="btn-benchmark" class="btn btn-primary">Run Benchmark</button>
-  </div>
-
+  <!-- Benchmark Results -->
   <div id="benchmark-results" class="hidden">
-    <div class="chart-wrapper">
-      <canvas id="benchmark-chart" aria-label="Benchmark comparison chart"></canvas>
+    <!-- Measured Summary Strip -->
+    <div class="kpi-grid" id="benchmark-summary-strip">
+      <div class="kpi-card">
+        <div class="kpi-header"><span class="kpi-label">Measured Entries</span></div>
+        <div class="kpi-value tabular-nums" id="bench-stat-entries">—</div>
+        <div class="kpi-sub">Method × Depth combinations</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-header"><span class="kpi-label">Fastest at Max Depth</span></div>
+        <div class="kpi-value" id="bench-stat-fastest">—</div>
+        <div class="kpi-sub tabular-nums" id="bench-stat-fastest-time">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-header"><span class="kpi-label">Count-Using Strategies</span></div>
+        <div class="kpi-value tabular-nums" id="bench-stat-count-users">—</div>
+        <div class="kpi-sub">Strategies issuing <code>COUNT(*)</code></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-header"><span class="kpi-label">Query Count Range</span></div>
+        <div class="kpi-value tabular-nums" id="bench-stat-qcount">—</div>
+        <div class="kpi-sub">Queries per page fetch</div>
+      </div>
     </div>
-    <div id="benchmark-table-wrapper"></div>
-    <details class="limitations-details">
-      <summary>Benchmark limitations</summary>
-      <ul id="limitations-list"></ul>
-    </details>
+
+    <!-- Charts Grid -->
+    <div class="charts-grid">
+      <div class="panel chart-panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">Execution Time by Page Depth</h3>
+            <p class="panel-desc">Median execution time in milliseconds (hover for min / median / max).</p>
+          </div>
+          <div class="segmented-control" role="group" aria-label="Chart display type">
+            <button id="btn-chart-bar" type="button" class="seg-btn active" data-chart-type="bar">Bar</button>
+            <button id="btn-chart-line" type="button" class="seg-btn" data-chart-type="line">Line</button>
+          </div>
+        </div>
+        <div class="chart-wrapper">
+          <canvas id="benchmark-chart" aria-label="Benchmark execution time chart"></canvas>
+        </div>
+      </div>
+
+      <div class="panel chart-panel">
+        <div class="panel-header">
+          <div>
+            <h3 class="panel-title">SQL Query Count by Strategy</h3>
+            <p class="panel-desc">Queries measured via <code>CaptureQueriesContext</code> per fetch.</p>
+          </div>
+        </div>
+        <div class="chart-wrapper">
+          <canvas id="benchmark-query-chart" aria-label="Benchmark query count chart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Comparison Table -->
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">Measured Results Table</h3>
+          <p class="panel-desc">All timing values are real local measurements from <code>POST /api/benchmark/</code>.</p>
+        </div>
+      </div>
+      <div id="benchmark-table-wrapper"></div>
+    </div>
+
+    <!-- Measured Run Limitations -->
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">Measured Benchmark Disclosures &amp; Limitations</h3>
+          <p class="panel-desc">Returned directly by the benchmark engine with every measurement run.</p>
+        </div>
+      </div>
+      <div class="panel-body">
+        <ul id="limitations-list" class="limitations-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- General Technical Insights (distinct from measured data) -->
+  <div class="panel">
+    <div class="panel-header">
+      <div>
+        <h3 class="panel-title">Technical Insights: How the Strategies Differ</h3>
+        <p class="panel-desc">Architectural notes (general behaviour, distinct from measured benchmark numbers above).</p>
+      </div>
+    </div>
+    <div class="panel-body insights-grid">
+      <div class="insight-card">
+        <h4>OFFSET / LIMIT + COUNT(*)</h4>
+        <p>Issues two queries per page: <code>COUNT(*)</code> to compute total pages, then <code>LIMIT N OFFSET M</code> which scans and discards <code>M</code> rows before returning <code>N</code>.</p>
+      </div>
+      <div class="insight-card">
+        <h4>Legacy Cursor &amp; Keyset</h4>
+        <p>Skip <code>COUNT(*)</code> and seek from boundary predicates using <code>LIMIT N + 1</code> to detect <code>has_next</code>. Multi-column keyset requires deterministic tiebreakers.</p>
+      </div>
+      <div class="insight-card">
+        <h4>Countless Pagination</h4>
+        <p>Retains arithmetic page numbers while skipping <code>COUNT(*)</code> via <code>LIMIT N + 1</code>. Still subject to deep-offset row scans on large page numbers.</p>
+      </div>
+      <div class="insight-card">
+        <h4>Indexes &amp; PostgreSQL Note</h4>
+        <p>In this demo schema, <code>keyset</code> orders by unindexed <code>(created_at, id)</code> while other methods order by primary key <code>id</code>. On PostgreSQL 17, OR-expanded multi-column predicates may use an <code>Index Scan</code> filter rather than an <code>Index Cond</code> seek.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!-- VIEW 3: DOCUMENTATION                                                      -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<section id="view-docs" class="view-section" aria-labelledby="docs-heading" hidden>
+  <div class="section-header">
+    <div>
+      <h2 id="docs-heading" class="section-title">Documentation</h2>
+      <p class="section-subtitle">
+        Public API reference for QueryPilot Core (<code>querypilot</code>) and the Lab HTTP endpoints.
+      </p>
+    </div>
+  </div>
+
+  <div class="docs-grid">
+    <div class="panel">
+      <div class="panel-header">
+        <h3 class="panel-title">KeysetPaginator (Core)</h3>
+      </div>
+      <div class="panel-body">
+        <p class="doc-text">
+          Paginates any deterministically ordered Django <code>QuerySet</code> without <code>COUNT(*)</code>. Accepts any positive integer <code>page_size &gt;= 1</code> and supports single-column, multi-column, mixed ASC/DESC, and <code>UUIDField</code> PKs.
+        </p>
+        <pre class="code-block">from querypilot import KeysetPaginator, BadCursorToken, BadCursorValue
+
+qs = Order.objects.filter(status="completed").order_by("-created_at", "id")
+paginator = KeysetPaginator(qs, page_size=25)
+
+page1 = paginator.get_page()
+page2 = paginator.get_page(cursor=page1.next_cursor, direction="next")
+back  = paginator.get_page(cursor=page2.previous_cursor, direction="prev")</pre>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <h3 class="panel-title">CountlessPaginator (Core)</h3>
+      </div>
+      <div class="panel-body">
+        <p class="doc-text">
+          Provides 1-based page-number navigation while avoiding <code>COUNT(*)</code> by fetching <code>page_size + 1</code> rows. Returns <code>total_count=None</code> and <code>total_pages=None</code>.
+        </p>
+        <pre class="code-block">from querypilot import CountlessPaginator
+
+paginator = CountlessPaginator(Order.objects.order_by("id"), page_size=20)
+page = paginator.get_page(2)
+# page.has_next -&gt; bool | page.total_count -&gt; None</pre>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <h3 class="panel-title">Ordering Validation &amp; Cursors</h3>
+      </div>
+      <div class="panel-body">
+        <ul class="doc-list">
+          <li><strong>Deterministic ordering required:</strong> <code>OrderingInspector</code> checks for a non-nullable PK/unique field or unconditional <code>UniqueConstraint</code> / <code>unique_together</code>; ambiguous orderings raise <code>InvalidOrdering</code>.</li>
+          <li><strong>Nullable ordering rejected:</strong> Columns with <code>null=True</code> raise <code>UnsupportedOrdering</code> to prevent cross-database <code>NULLS FIRST</code>/<code>LAST</code> mismatches.</li>
+          <li><strong>Versioned signed cursors:</strong> <code>KeysetCursor</code> uses HMAC-SHA256 (<code>django.core.signing</code>) with v2 tagged payloads (<code>dt</code>, <code>d</code>, <code>dec</code>, <code>uuid</code>) and backward-compatible v1 decoding.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <h3 class="panel-title">Lab HTTP Endpoints</h3>
+      </div>
+      <div class="panel-body">
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>GET</code></td><td><code>/api/orders/offset/</code></td><td>OFFSET/LIMIT + COUNT(*)</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/orders/cursor/</code></td><td>Legacy ID-only cursor</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/orders/keyset/</code></td><td>QueryPilot Core KeysetPaginator</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/orders/countless/</code></td><td>QueryPilot Core CountlessPaginator</td></tr>
+              <tr><td><code>POST</code></td><td><code>/api/benchmark/</code></td><td>Run timing &amp; query-count benchmark</td></tr>
+              <tr><td><code>POST</code></td><td><code>/api/data/generate/</code></td><td>Bulk-create sample Order rows</td></tr>
+              <tr><td><code>DELETE</code></td><td><code>/api/data/clear/</code></td><td>Delete all Order rows</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<!-- VIEW 4: ABOUT QUERYPILOT                                                   -->
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<section id="view-about" class="view-section" aria-labelledby="about-heading" hidden>
+  <div class="section-header">
+    <div>
+      <h2 id="about-heading" class="section-title">About QueryPilot</h2>
+      <p class="section-subtitle">
+        Separation between the reusable Core pagination package and the local Django benchmarking Lab.
+      </p>
+    </div>
+  </div>
+
+  <div class="docs-grid">
+    <div class="panel">
+      <div class="panel-header"><h3 class="panel-title">QueryPilot Core (<code>querypilot/</code>)</h3></div>
+      <div class="panel-body">
+        <p class="doc-text">
+          Independently installable Python package built with Hatchling and managed via <code>uv</code>. Requires only Django (<code>&gt;=6.1.3</code> on Python <code>&gt;=3.14</code>), adds no models or migrations, and ships with <code>py.typed</code>.
+        </p>
+        <ul class="doc-list">
+          <li>Isolated Core suite verified on SQLite and PostgreSQL 17.12.</li>
+          <li>Wheel verified in a clean virtual environment without Lab modules.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header"><h3 class="panel-title">QueryPilot Lab (<code>pagination/</code> &amp; <code>config/</code>)</h3></div>
+      <div class="panel-body">
+        <p class="doc-text">
+          Local Django + SQLite experimentation console exposing all four pagination strategies side by side, live SQL inspection, synthetic data seeding, and Chart.js benchmark visualizations.
+        </p>
+        <ul class="doc-list">
+          <li>Lab APIs preserve fixed demo page sizes (<code>10, 20, 50, 100</code>).</li>
+          <li>Benchmark timings reflect local warm-cache SQLite runs, not production SLAs.</li>
+        </ul>
+      </div>
+    </div>
   </div>
 </section>
 
