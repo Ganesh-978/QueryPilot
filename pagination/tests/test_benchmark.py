@@ -108,3 +108,33 @@ class TestBenchmarkEngine:
             cursor_r = next((r for r in result.results if r.method == "cursor" and r.page_depth == depth), None)
             assert offset_r is not None, f"No offset result for depth {depth}"
             assert cursor_r is not None, f"No cursor result for depth {depth}"
+
+    def test_invalid_engine_inputs_rejected(self, db):
+        self._make_1000()
+        with pytest.raises(ValueError, match="page_size"):
+            BenchmarkEngine(dataset_size=1000, page_size=99, page_depths=[1], iterations=2)
+        with pytest.raises(ValueError, match="page_depths"):
+            BenchmarkEngine(dataset_size=1000, page_size=20, page_depths=[], iterations=2)
+        with pytest.raises(ValueError, match="page_depths"):
+            BenchmarkEngine(dataset_size=1000, page_size=20, page_depths=[0], iterations=2)
+        with pytest.raises(ValueError, match="iterations"):
+            BenchmarkEngine(dataset_size=1000, page_size=20, page_depths=[1], iterations=1)
+        with pytest.raises(ValueError, match="methods"):
+            BenchmarkEngine(dataset_size=1000, page_size=20, page_depths=[1], iterations=2, methods=[])
+        with pytest.raises(ValueError, match="Invalid benchmark method"):
+            BenchmarkEngine(dataset_size=1000, page_size=20, page_depths=[1], iterations=2, methods=["bogus"])
+
+    def test_limitations_disclose_sqlite_and_keyset_notes(self, db):
+        self._make_1000()
+        engine = BenchmarkEngine(
+            dataset_size=1000,
+            page_size=20,
+            page_depths=[1],
+            iterations=2,
+            methods=["offset", "cursor", "keyset", "countless"],
+        )
+        result = engine.run()
+        combined = " ".join(result.limitations).lower()
+        assert "sqlite" in combined
+        assert "postgresql" in combined
+        assert "created_at" in combined

@@ -1,0 +1,189 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  sqlite-and-checks:
+    name: SQLite Suite & Django Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.14
+        run: uv python install 3.14
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Verify lockfile
+        run: uv lock --check
+
+      - name: Check git diff whitespace
+        run: git diff --check
+
+      - name: Run Django system checks
+        run: uv run python manage.py check
+
+      - name: Verify migrations are up to date
+        run: uv run python manage.py makemigrations --check --dry-run
+
+      - name: Run full SQLite test suite (Core + Lab)
+        run: uv run pytest
+
+      - name: Run isolated Core SQLite test suite
+        run: uv run pytest tests --ds=tests.settings
+
+  postgres-core:
+    name: Core Suite on PostgreSQL 17
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: querypilot_test
+          POSTGRES_USER: querypilot
+          POSTGRES_PASSWORD: querypilot_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.14
+        run: uv python install 3.14
+
+      - name: Install Core + PostgreSQL test dependencies
+        run: uv sync --locked --group postgres
+
+      - name: Run isolated Core suite against PostgreSQL 17
+        env:
+          PGDATABASE: querypilot_test
+          PGUSER: querypilot
+          PGPASSWORD: querypilot_ci_password
+          PGHOST: localhost
+          PGPORT: "5432"
+        run: uv run --group postgres pytest tests --ds=tests.postgres_settings
+
+  package-build:
+    name: Wheel Build & Isolation Smoke Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.14
+        run: uv python install 3.14
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Verify wheel contains only querypilot package
+        run: |
+          uv run python - <<'EOF'
+          import glob, zipfile
+
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+
+          assert "querypilot/__init__.py" in names
+          assert "querypilot/py.typed" in names
+          for name in names:
+              assert name.startswith("querypilot/") or ".dist-info/" in name, (
+                  f"Unexpected file in wheel: {name}"
+              )
+          print("Wheel contents verified:", names)
+          EOF
+
+      - name: Verify wheel installs and runs in clean venv without Lab
+        run: |
+          WHEEL_PATH="$(realpath dist/*.whl)"
+          TMP_DIR="$(mktemp -d)"
+          cd "$TMP_DIR"
+          uv venv .venv
+          uv pip install --python .venv/bin/python "$WHEEL_PATH"
+          .venv/bin/python - <<'EOF'
+          import importlib
+          import uuid
+          import django
+          from django.conf import settings
+          from django.db import connection, models
+
+          for forbidden in ("pagination", "config", "tests"):
+              try:
+                  importlib.import_module(forbidden)
+                  raise AssertionError(f"Unexpectedly imported {forbidden}")
+              except ModuleNotFoundError:
+                  pass
+
+          settings.configure(
+              SECRET_KEY="ci-smoke-test",
+              DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}},
+              INSTALLED_APPS=[],
+              DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
+              USE_TZ=True,
+          )
+          django.setup()
+
+          from querypilot import CountlessPaginator, KeysetCursor, KeysetPaginator, OrderingInspector
+
+          cursor = KeysetCursor()
+          token = cursor.encode({"label": "dt:2026-01-01", "uid": uuid.uuid4()}, "next")
+          decoded, direction = cursor.decode(token)
+          assert type(decoded["label"]) is str and decoded["label"] == "dt:2026-01-01"
+          assert isinstance(decoded["uid"], uuid.UUID) and direction == "next"
+
+          class Entry(models.Model):
+              id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+              name = models.CharField(max_length=50)
+
+              class Meta:
+                  app_label = "smoke"
+                  ordering = ["id"]
+
+          with connection.schema_editor() as editor:
+              editor.create_model(Entry)
+
+          Entry.objects.bulk_create([Entry(name=f"dt:{i}") for i in range(7)])
+          assert OrderingInspector(Entry.objects.order_by("id")).inspect().is_deterministic
+
+          kp = KeysetPaginator(Entry.objects.order_by("name", "id"), page_size=3)
+          p1 = kp.get_page()
+          p2 = kp.get_page(cursor=p1.next_cursor, direction="next")
+          p1_back = kp.get_page(cursor=p2.previous_cursor, direction="prev")
+          assert [x.id for x in p1_back.results] == [x.id for x in p1.results]
+
+          cp = CountlessPaginator(Entry.objects.order_by("id"), page_size=3)
+          assert cp.get_page(1).total_count is None
+          print("Clean venv smoke test passed.")
+          EOF

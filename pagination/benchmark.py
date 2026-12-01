@@ -70,13 +70,18 @@ STRATEGY_USES_COUNT: dict[str, bool] = {
 LIMITATIONS = [
     "SQLite page cache warms up after the first query; results reflect warm-cache performance, "
     "not cold-start latency.",
-    "Measurements are single-process, local-file; no network or connection-pool overhead is modelled.",
+    "Measurements are single-process, local-file on SQLite; no network, connection-pool, or "
+    "PostgreSQL query-planner behaviour is modelled.",
     "Python interpreter overhead (function calls, object allocation) is included in every measurement.",
-    "Results are for relative comparison between methods; not absolute performance guarantees.",
+    "Results are for relative comparison between methods on this local dataset; not universal or "
+    "cross-database performance guarantees.",
     "OS scheduler jitter may affect individual measurements; median over multiple iterations "
     "mitigates this but does not eliminate it.",
     "SQLite is single-writer; concurrent workloads are not modelled.",
     "Pre-flight cursor navigation for keyset/cursor methods is not counted in timing.",
+    "Keyset benchmarks compound (created_at, id) ordering without a composite index in the demo "
+    "schema, whereas offset/cursor/countless order by id; on PostgreSQL, OR-expanded multi-column "
+    "predicates may use an Index Scan filter rather than a direct B-tree Index Cond seek.",
 ]
 
 
@@ -145,6 +150,22 @@ class BenchmarkEngine:
         if actual_count != dataset_size:
             raise DatasetMismatch(current_count=actual_count, requested=dataset_size)
 
+        if page_size not in VALID_PAGE_SIZES:
+            raise ValueError(f"page_size must be one of {VALID_PAGE_SIZES}, got {page_size!r}.")
+
+        resolved_depths = list(page_depths) if page_depths is not None else list(DEFAULT_PAGE_DEPTHS)
+        if not resolved_depths or any(
+            isinstance(d, bool) or not isinstance(d, int) or d < 1 for d in resolved_depths
+        ):
+            raise ValueError("page_depths must be a non-empty list of integers >= 1.")
+
+        if isinstance(iterations, bool) or not isinstance(iterations, int) or not (
+            MIN_ITERATIONS <= iterations <= MAX_ITERATIONS
+        ):
+            raise ValueError(
+                f"iterations must be between {MIN_ITERATIONS} and {MAX_ITERATIONS}, got {iterations!r}."
+            )
+
         if methods is None:
             resolved_methods = list(self.DEFAULT_METHODS)
         else:
@@ -157,7 +178,7 @@ class BenchmarkEngine:
 
         self.dataset_size = dataset_size
         self.page_size = page_size
-        self.page_depths = page_depths if page_depths is not None else DEFAULT_PAGE_DEPTHS
+        self.page_depths = resolved_depths
         self.iterations = iterations
         self.methods = resolved_methods
         self._queryset = Order.objects.all()

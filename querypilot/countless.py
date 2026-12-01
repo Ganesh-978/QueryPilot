@@ -90,8 +90,8 @@ class CountlessPaginator:
     """
 
     def __init__(self, queryset, page_size: int = 20) -> None:
-        if page_size < 1:
-            raise ValueError(f"page_size must be >= 1, got {page_size!r}.")
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
+            raise ValueError(f"page_size must be a positive integer (>= 1), got {page_size!r}.")
         self._queryset = queryset
         self._page_size = page_size
 
@@ -113,8 +113,8 @@ class CountlessPaginator:
         CountlessPage
             ``total_count`` and ``total_pages`` are always ``None``.
         """
-        if page_number < 1:
-            raise ValueError(f"page_number must be >= 1, got {page_number!r}.")
+        if isinstance(page_number, bool) or not isinstance(page_number, int) or page_number < 1:
+            raise ValueError(f"page_number must be a positive integer (>= 1), got {page_number!r}.")
 
         offset = (page_number - 1) * self._page_size
         fetch_limit = self._page_size + 1

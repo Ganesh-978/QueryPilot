@@ -41,6 +41,6 @@ def test_public_exports_match_all():
 
 
 def test_isolated_settings_has_no_lab_apps():
-    if settings.SETTINGS_MODULE == "tests.settings":
+    if settings.SETTINGS_MODULE in ("tests.settings", "tests.postgres_settings"):
         assert "pagination" not in settings.INSTALLED_APPS
         assert "config" not in settings.INSTALLED_APPS

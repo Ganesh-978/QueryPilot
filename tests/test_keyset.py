@@ -177,6 +177,114 @@ class TestKeysetCursorEncoding:
         assert isinstance(decoded["id"], uuid.UUID)
         assert direction == "next"
 
+    def test_all_supported_types_preserve_exact_type(self):
+        c = KeysetCursor()
+        uid = uuid.uuid4()
+        dt = datetime.datetime(2026, 6, 1, 12, 0, 0, 123456, tzinfo=datetime.timezone.utc)
+        d = datetime.date(2026, 6, 1)
+        dec = decimal.Decimal("123.45")
+        values = {
+            "i": 42,
+            "f": 3.5,
+            "b": True,
+            "s": "plain",
+            "n": None,
+            "dt": dt,
+            "d": d,
+            "dec": dec,
+            "u": uid,
+        }
+        token = c.encode(values, "next")
+        decoded, _ = c.decode(token)
+        assert decoded == values
+        assert type(decoded["i"]) is int
+        assert type(decoded["f"]) is float
+        assert type(decoded["b"]) is bool
+        assert type(decoded["s"]) is str
+        assert decoded["n"] is None
+        assert type(decoded["dt"]) is datetime.datetime
+        assert type(decoded["d"]) is datetime.date
+        assert type(decoded["dec"]) is decimal.Decimal
+        assert type(decoded["u"]) is uuid.UUID
+
+    @pytest.mark.parametrize(
+        "prefix_str",
+        [
+            "dt:2026-06-01T12:00:00+00:00",
+            "dt:not-a-date",
+            "d:2026-06-01",
+            "d:hello",
+            "dec:99.99",
+            "dec:invalid",
+            "uuid:550e8400-e29b-41d4-a716-446655440000",
+            "uuid:not-a-uuid",
+        ],
+    )
+    def test_strings_with_legacy_sentinel_prefixes_roundtrip_as_str(self, prefix_str):
+        c = KeysetCursor()
+        token = c.encode({"label": prefix_str, "id": 1}, "next")
+        decoded, direction = c.decode(token)
+        assert decoded["label"] == prefix_str
+        assert type(decoded["label"]) is str
+        assert decoded["id"] == 1
+        assert direction == "next"
+
+    def test_v2_malformed_tagged_values_raise_bad_cursor_value(self):
+        from django.core import signing
+        c = KeysetCursor()
+        bad_payloads = [
+            {"ver": 2, "v": {"x": ["unknown", "123"]}, "d": "next"},
+            {"ver": 2, "v": {"x": ["dt", "not-a-date"]}, "d": "next"},
+            {"ver": 2, "v": {"x": ["d", "not-a-date"]}, "d": "next"},
+            {"ver": 2, "v": {"x": ["dec", "not-a-dec"]}, "d": "next"},
+            {"ver": 2, "v": {"x": ["uuid", "not-a-uuid"]}, "d": "next"},
+            {"ver": 2, "v": {"x": ["dt", 123]}, "d": "next"},
+            {"ver": 2, "v": {"x": ["dt"]}, "d": "next"},
+            {"ver": 2, "v": {"x": {"nested": "dict"}}, "d": "next"},
+        ]
+        for payload in bad_payloads:
+            token = signing.dumps(payload, salt=c.salt)
+            with pytest.raises(BadCursorValue):
+                c.decode(token)
+
+    def test_unsupported_cursor_version_raises_bad_cursor_token(self):
+        from django.core import signing
+        c = KeysetCursor()
+        for bad_ver in (1, 99, "2", True):
+            token = signing.dumps({"ver": bad_ver, "v": {"id": 1}, "d": "next"}, salt=c.salt)
+            with pytest.raises(BadCursorToken, match="version"):
+                c.decode(token)
+
+    def test_legacy_v1_tokens_remain_decodable_for_backward_compatibility(self):
+        from django.core import signing
+        c = KeysetCursor()
+        uid = uuid.uuid4()
+        dt = datetime.datetime(2026, 6, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        d = datetime.date(2026, 6, 1)
+        dec = decimal.Decimal("45.67")
+        v1_token = signing.dumps(
+            {
+                "v": {
+                    "id": 9,
+                    "dt": f"dt:{dt.isoformat()}",
+                    "d": f"d:{d.isoformat()}",
+                    "dec": f"dec:{dec}",
+                    "u": f"uuid:{uid}",
+                    "s": "normal-string",
+                },
+                "d": "prev",
+            },
+            salt=c.salt,
+        )
+        decoded, direction = c.decode(v1_token)
+        assert direction == "prev"
+        assert decoded["id"] == 9
+        assert decoded["dt"] == dt
+        assert decoded["d"] == d
+        assert decoded["dec"] == dec
+        assert decoded["u"] == uid
+        assert decoded["s"] == "normal-string"
+
     def test_malformed_uuid_value_in_payload_raises(self):
         from django.core import signing
         c = KeysetCursor()
@@ -482,10 +590,13 @@ class TestMultiColumnPagination:
 
     def test_no_duplicates_or_skips_with_duplicate_created_at(self, db):
         """
-        When many rows share the same created_at timestamp, the id tiebreaker
-        must prevent skips and duplicates at page boundaries.
+        When many rows share the exact same created_at timestamp, the id
+        tiebreaker must prevent skips and duplicates at page boundaries.
         """
         make_orders(50)
+        fixed_dt = datetime.datetime(2026, 6, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        Order.objects.all().update(created_at=fixed_dt)
+
         p = KeysetPaginator(Order.objects.order_by("created_at", "id"), page_size=10)
         ids = all_ids_via_forward_traversal(p)
         expected = list(
@@ -493,6 +604,99 @@ class TestMultiColumnPagination:
         )
         assert ids == expected
         assert len(ids) == len(set(ids))
+
+    def test_microsecond_precision_datetime_ordering_roundtrip(self, db):
+        """
+        Rows separated by 1 microsecond must paginate accurately forward and
+        backward without cursor rounding or timestamp truncation.
+        """
+        orders = make_orders(15)
+        base_dt = datetime.datetime(2026, 6, 1, 12, 0, 0, 123456, tzinfo=datetime.timezone.utc)
+        for idx, order in enumerate(orders):
+            Order.objects.filter(pk=order.pk).update(
+                created_at=base_dt + datetime.timedelta(microseconds=idx)
+            )
+
+        p = KeysetPaginator(Order.objects.order_by("-created_at", "id"), page_size=4)
+        ids = all_ids_via_forward_traversal(p)
+        expected = list(
+            Order.objects.order_by("-created_at", "id").values_list("id", flat=True)
+        )
+        assert ids == expected
+
+        page1 = p.get_page()
+        page2 = p.get_page(cursor=page1.next_cursor, direction="next")
+        page1_back = p.get_page(cursor=page2.previous_cursor, direction="prev")
+        assert [o.id for o in page1_back.results] == [o.id for o in page1.results]
+        page2_again = p.get_page(cursor=page1_back.next_cursor, direction="next")
+        assert [o.id for o in page2_again.results] == [o.id for o in page2.results]
+
+    def test_pagination_with_prefix_like_string_field_values(self, db):
+        """
+        Ordering by a CharField whose values start with legacy sentinel
+        prefixes ('dt:', 'd:', 'dec:', 'uuid:') must paginate without error
+        or type confusion.
+        """
+        names = [
+            "d:2026-01-01",
+            "d:alpha",
+            "dec:12.34",
+            "dec:not-a-number",
+            "dt:2026-06-01T12:00:00+00:00",
+            "dt:invalid",
+            "uuid:550e8400-e29b-41d4-a716-446655440000",
+            "uuid:not-a-uuid",
+        ]
+        Order.objects.bulk_create(
+            [
+                Order(customer_name=name, total_amount=Decimal("10.00"), status="pending")
+                for name in names
+            ]
+        )
+        p = KeysetPaginator(Order.objects.order_by("customer_name", "id"), page_size=3)
+        ids = all_ids_via_forward_traversal(p)
+        expected = list(
+            Order.objects.order_by("customer_name", "id").values_list("id", flat=True)
+        )
+        assert ids == expected
+
+    def test_decimal_field_ordering_forward_and_backward(self, db):
+        """
+        Ordering by DecimalField (NUMERIC in PostgreSQL) with duplicate amounts
+        and id tiebreaker must paginate accurately forward and backward.
+        """
+        make_orders(30)
+        for ordering in [("total_amount", "id"), ("-total_amount", "id")]:
+            p = KeysetPaginator(Order.objects.order_by(*ordering), page_size=7)
+            ids = all_ids_via_forward_traversal(p)
+            expected = list(Order.objects.order_by(*ordering).values_list("id", flat=True))
+            assert ids == expected
+
+            page1 = p.get_page()
+            page2 = p.get_page(cursor=page1.next_cursor, direction="next")
+            page1_back = p.get_page(cursor=page2.previous_cursor, direction="prev")
+            assert [o.id for o in page1_back.results] == [o.id for o in page1.results]
+            page2_again = p.get_page(cursor=page1_back.next_cursor, direction="next")
+            assert [o.id for o in page2_again.results] == [o.id for o in page2.results]
+
+    def test_keyset_issues_one_query_without_count(self, db):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        make_orders(30)
+        p = KeysetPaginator(Order.objects.order_by("-created_at", "id"), page_size=10)
+        with CaptureQueriesContext(connection) as ctx1:
+            p1 = p.get_page()
+        with CaptureQueriesContext(connection) as ctx2:
+            p2 = p.get_page(cursor=p1.next_cursor, direction="next")
+        with CaptureQueriesContext(connection) as ctx3:
+            p.get_page(cursor=p2.previous_cursor, direction="prev")
+
+        for ctx in (ctx1, ctx2, ctx3):
+            assert len(ctx) == 1
+            sql = ctx[0]["sql"].upper()
+            assert "COUNT" not in sql
+            assert "LIMIT 11" in sql
 
     def test_backward_returns_same_as_original_first_page(self, db):
         make_orders(60)

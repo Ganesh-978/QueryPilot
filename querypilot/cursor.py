@@ -8,23 +8,36 @@ A cursor is a signed, opaque string that encodes:
 Signing uses ``django.core.signing`` with a configurable salt and max-age,
 giving the same tamper-resistance as the existing ``CursorPaginator``.
 
-Value serialisation
--------------------
-Not all Python types are natively JSON-serialisable.  The following types are
-converted before signing and restored after decoding:
+Value serialisation (version 2)
+-------------------------------
+Not all Python types are natively JSON-serialisable.  Version 2 tokens carry
+``"ver": 2`` in the signed payload and represent non-JSON types using explicit
+2-element tagged pairs ``[tag, string_value]``:
 
-  ==============================  ======================  =================
-  Python type                     Serialised as           Sentinel prefix
-  ==============================  ======================  =================
-  ``datetime.datetime`` (aware)   ISO 8601 string         ``"dt:"``
-  ``datetime.date``               ISO 8601 string         ``"d:"``
-  ``decimal.Decimal``             str                     ``"dec:"``
-  ``uuid.UUID``                   str                     ``"uuid:"``
-  int, float, str, bool, None     native (no conversion)  —
-  ==============================  ======================  =================
+  ==============================  ========================================
+  Python type                     Serialised representation (v2)
+  ==============================  ========================================
+  ``datetime.datetime`` (aware)   ``["dt", "<ISO 8601 string>"]``
+  ``datetime.date``               ``["d", "<ISO 8601 string>"]``
+  ``decimal.Decimal``             ``["dec", "<decimal string>"]``
+  ``uuid.UUID``                   ``["uuid", "<UUID string>"]``
+  int, float, str, bool, None     native JSON primitive (no conversion)
+  ==============================  ========================================
+
+Because strings are represented as native JSON strings and typed values are
+represented as 2-element JSON arrays, ordinary strings beginning with
+``"dt:"``, ``"d:"``, ``"dec:"``, or ``"uuid:"`` never collide with typed
+values.
+
+Backward compatibility (version 1)
+----------------------------------
+Legacy tokens without a ``"ver"`` key (which used string sentinel prefixes
+``"dt:"``, ``"d:"``, ``"dec:"``, ``"uuid:"``) are still accepted on decode so
+tokens issued prior to v2 remain valid until they expire.  All newly encoded
+tokens use version 2.
 
 Any value whose type is not in the table above is rejected at encode time.
-Attempting to decode a payload with an unrecognised sentinel raises
+Attempting to decode a payload with an unknown tag or malformed value raises
 ``BadCursorValue``.
 
 Limitations
@@ -79,15 +92,67 @@ class BadCursorValue(Exception):
 # Value serialisation helpers
 # ---------------------------------------------------------------------------
 
-_DT_PREFIX = "dt:"
-_DATE_PREFIX = "d:"
-_DEC_PREFIX = "dec:"
-_UUID_PREFIX = "uuid:"
+CURSOR_FORMAT_VERSION = 2
+
+_DT_TAG = "dt"
+_DATE_TAG = "d"
+_DEC_TAG = "dec"
+_UUID_TAG = "uuid"
+
+# Legacy v1 sentinel prefixes (kept for backward-compatible decoding only).
+_V1_DT_PREFIX = "dt:"
+_V1_DATE_PREFIX = "d:"
+_V1_DEC_PREFIX = "dec:"
+_V1_UUID_PREFIX = "uuid:"
+
+
+def _parse_datetime(raw: str, field_name: str) -> datetime.datetime:
+    try:
+        return datetime.datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise BadCursorValue(
+            f"Invalid datetime cursor value for field {field_name!r}: {raw!r}."
+        ) from exc
+
+
+def _parse_date(raw: str, field_name: str) -> datetime.date:
+    try:
+        return datetime.date.fromisoformat(raw)
+    except ValueError as exc:
+        raise BadCursorValue(
+            f"Invalid date cursor value for field {field_name!r}: {raw!r}."
+        ) from exc
+
+
+def _parse_decimal(raw: str, field_name: str) -> decimal.Decimal:
+    try:
+        return decimal.Decimal(raw)
+    except decimal.InvalidOperation as exc:
+        raise BadCursorValue(
+            f"Invalid Decimal cursor value for field {field_name!r}: {raw!r}."
+        ) from exc
+
+
+def _parse_uuid(raw: str, field_name: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(raw)
+    except ValueError as exc:
+        raise BadCursorValue(
+            f"Invalid UUID cursor value for field {field_name!r}: {raw!r}."
+        ) from exc
+
+
+_TAG_PARSERS = {
+    _DT_TAG: _parse_datetime,
+    _DATE_TAG: _parse_date,
+    _DEC_TAG: _parse_decimal,
+    _UUID_TAG: _parse_uuid,
+}
 
 
 def _serialise_value(value: Any, field_name: str) -> Any:
     """
-    Convert ``value`` to a JSON-safe type.
+    Convert ``value`` to a JSON-safe v2 representation.
 
     Raises
     ------
@@ -97,13 +162,13 @@ def _serialise_value(value: Any, field_name: str) -> Any:
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, datetime.datetime):
-        return _DT_PREFIX + value.isoformat()
+        return [_DT_TAG, value.isoformat()]
     if isinstance(value, datetime.date):
-        return _DATE_PREFIX + value.isoformat()
+        return [_DATE_TAG, value.isoformat()]
     if isinstance(value, decimal.Decimal):
-        return _DEC_PREFIX + str(value)
+        return [_DEC_TAG, str(value)]
     if isinstance(value, uuid.UUID):
-        return _UUID_PREFIX + str(value)
+        return [_UUID_TAG, str(value)]
     raise BadCursorValue(
         f"Cannot serialise cursor value for field {field_name!r}: "
         f"unsupported type {type(value).__name__!r}. Supported types are "
@@ -112,45 +177,57 @@ def _serialise_value(value: Any, field_name: str) -> Any:
     )
 
 
-def _deserialise_value(raw: Any, field_name: str) -> Any:
+def _deserialise_value_v2(raw: Any, field_name: str) -> Any:
     """
-    Reverse ``_serialise_value``.
+    Reverse ``_serialise_value`` for version 2 tagged payloads.
 
     Raises
     ------
     BadCursorValue
-        If the raw value contains an invalid sentinel payload.
+        If ``raw`` is an unrecognised container or contains an invalid tagged value.
     """
-    if not isinstance(raw, str):
+    if raw is None or isinstance(raw, (bool, int, float, str)):
         return raw
-    if raw.startswith(_DT_PREFIX):
-        try:
-            return datetime.datetime.fromisoformat(raw[len(_DT_PREFIX):])
-        except ValueError as exc:
+    if isinstance(raw, list):
+        if len(raw) != 2 or not isinstance(raw[0], str) or not isinstance(raw[1], str):
             raise BadCursorValue(
-                f"Invalid datetime cursor value for field {field_name!r}: {raw!r}."
-            ) from exc
-    if raw.startswith(_DATE_PREFIX):
-        try:
-            return datetime.date.fromisoformat(raw[len(_DATE_PREFIX):])
-        except ValueError as exc:
+                f"Malformed tagged cursor value for field {field_name!r}: {raw!r}."
+            )
+        tag, encoded = raw
+        parser = _TAG_PARSERS.get(tag)
+        if parser is None:
             raise BadCursorValue(
-                f"Invalid date cursor value for field {field_name!r}: {raw!r}."
-            ) from exc
-    if raw.startswith(_DEC_PREFIX):
-        try:
-            return decimal.Decimal(raw[len(_DEC_PREFIX):])
-        except decimal.InvalidOperation as exc:
-            raise BadCursorValue(
-                f"Invalid Decimal cursor value for field {field_name!r}: {raw!r}."
-            ) from exc
-    if raw.startswith(_UUID_PREFIX):
-        try:
-            return uuid.UUID(raw[len(_UUID_PREFIX):])
-        except ValueError as exc:
-            raise BadCursorValue(
-                f"Invalid UUID cursor value for field {field_name!r}: {raw!r}."
-            ) from exc
+                f"Unknown cursor value tag {tag!r} for field {field_name!r}."
+            )
+        return parser(encoded, field_name)
+    raise BadCursorValue(
+        f"Unsupported cursor value type {type(raw).__name__!r} for field {field_name!r}."
+    )
+
+
+def _deserialise_value_v1(raw: Any, field_name: str) -> Any:
+    """
+    Decode legacy v1 sentinel-prefixed payloads for backward compatibility.
+
+    Raises
+    ------
+    BadCursorValue
+        If the raw value contains an invalid sentinel payload or unsupported container.
+    """
+    if raw is None or isinstance(raw, (bool, int, float)):
+        return raw
+    if not isinstance(raw, str):
+        raise BadCursorValue(
+            f"Unsupported legacy cursor value type {type(raw).__name__!r} for field {field_name!r}."
+        )
+    if raw.startswith(_V1_DT_PREFIX):
+        return _parse_datetime(raw[len(_V1_DT_PREFIX):], field_name)
+    if raw.startswith(_V1_DATE_PREFIX):
+        return _parse_date(raw[len(_V1_DATE_PREFIX):], field_name)
+    if raw.startswith(_V1_DEC_PREFIX):
+        return _parse_decimal(raw[len(_V1_DEC_PREFIX):], field_name)
+    if raw.startswith(_V1_UUID_PREFIX):
+        return _parse_uuid(raw[len(_V1_UUID_PREFIX):], field_name)
     return raw
 
 
@@ -210,7 +287,7 @@ class KeysetCursor:
         serialised = {
             k: _serialise_value(v, k) for k, v in values.items()
         }
-        payload = {"v": serialised, "d": direction}
+        payload = {"ver": CURSOR_FORMAT_VERSION, "v": serialised, "d": direction}
         return signing.dumps(payload, salt=self.salt)
 
     def decode(self, token: str) -> tuple[dict[str, Any], str]:
@@ -230,8 +307,8 @@ class KeysetCursor:
         Raises
         ------
         BadCursorToken
-            If the token is malformed, tampered, expired, or missing
-            required keys.
+            If the token is malformed, tampered, expired, has an unsupported
+            format version, or is missing required keys.
         BadCursorValue
             If any payload value cannot be deserialised.
         """
@@ -249,6 +326,16 @@ class KeysetCursor:
                 "Cursor token payload is malformed: missing required keys."
             )
 
+        if "ver" not in payload:
+            deserialiser = _deserialise_value_v1
+        else:
+            version = payload["ver"]
+            if isinstance(version, bool) or version != CURSOR_FORMAT_VERSION:
+                raise BadCursorToken(
+                    f"Unsupported cursor format version {version!r}."
+                )
+            deserialiser = _deserialise_value_v2
+
         direction = payload["d"]
         if direction not in ("next", "prev"):
             raise BadCursorToken(
@@ -262,6 +349,6 @@ class KeysetCursor:
             )
 
         values = {
-            k: _deserialise_value(v, k) for k, v in raw_values.items()
+            k: deserialiser(v, k) for k, v in raw_values.items()
         }
         return values, direction

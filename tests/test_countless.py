@@ -272,6 +272,17 @@ class TestEdgeCases:
         with pytest.raises(ValueError):
             CountlessPaginator(Order.objects.order_by("id"), page_size=0)
 
+    @pytest.mark.parametrize("bad_size", [False, True, 1.5, "20"])
+    def test_non_integer_or_bool_page_size_rejected(self, bad_size):
+        with pytest.raises(ValueError, match="page_size"):
+            CountlessPaginator(Order.objects.order_by("id"), page_size=bad_size)
+
+    @pytest.mark.parametrize("bad_page", [False, True, 1.5, "1"])
+    def test_non_integer_or_bool_page_number_rejected(self, db, bad_page):
+        p = CountlessPaginator(Order.objects.order_by("id"), page_size=20)
+        with pytest.raises(ValueError, match="page_number"):
+            p.get_page(bad_page)
+
     def test_filtered_queryset(self, db):
         make_orders(50)
         p = CountlessPaginator(

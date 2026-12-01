@@ -1,378 +1,317 @@
-# ⚡ QueryPilot
+# QueryPilot
 
-An open-source Django toolkit that demonstrates and benchmarks **OFFSET/LIMIT** versus **cursor/keyset** pagination on SQLite — with a live dashboard, real SQL metrics, and a Chart.js comparison chart.
+QueryPilot is a reusable Django pagination library (**QueryPilot Core**) paired with a Django demonstration and benchmarking application (**QueryPilot Lab**).
 
----
-
-## Problem Statement
-
-OFFSET/LIMIT pagination is the most common approach in web applications, but it has a well-known performance problem: to fetch page 500, the database must scan and discard the first 9,980 rows before returning the 20 you actually want. At large dataset sizes and deep page depths this scan grows linearly.
-
-Cursor (keyset) pagination solves this by using a stable indexed column value as a bookmark — `WHERE id > :last_seen_id LIMIT 20` — letting the database seek directly to the right position with no wasted work.
-
-QueryPilot lets you observe this difference with real data, real SQL, and real timing measurements.
+- **QueryPilot Core (`querypilot/`)** provides deterministic multi-column **keyset pagination** (`KeysetPaginator`), **count-free offset pagination** (`CountlessPaginator`), queryset **ordering inspection** (`OrderingInspector`), and signed versioned cursors (`KeysetCursor`) for any standard Django `QuerySet`.
+- **QueryPilot Lab (`pagination/` + `config/`)** provides a live dashboard, REST endpoints, synthetic dataset generator, and a benchmark engine comparing four pagination strategies (`offset`, `cursor`, `keyset`, and `countless`) on SQLite.
 
 ---
 
-## Key Features
+## 1. Motivation
 
-- **Dataset generation** — create 1,000, 10,000, or 50,000 `Order` records instantly.
-- **OFFSET explorer** — navigate pages, see the generated SQL (`SELECT … LIMIT n OFFSET m`) and execution time for each fetch.
-- **Cursor explorer** — navigate pages with signed, tamper-resistant cursor tokens. Same navigation feel, fundamentally different SQL.
-- **Benchmark engine** — compare both methods at multiple page depths with warm-up runs and median timing over configurable iterations.
-- **Live chart** — Chart.js bar chart showing median execution time per method per page depth, built from actual API results.
-- **JSON API** — all functionality is exposed as REST endpoints, suitable for automation or integration.
+Traditional Django `OFFSET/LIMIT` pagination has two costs on growing datasets:
 
----
+1. **`COUNT(*)` overhead:** Computing `total_count` and `total_pages` requires scanning or counting matching rows on every request.
+2. **Deep-offset row scanning:** Fetching `LIMIT 20 OFFSET 9980` forces the database to read and discard 9,980 rows before returning 20.
 
-## Architecture
+QueryPilot gives Django projects two production building blocks depending on UX requirements:
 
-```
-Browser (vanilla JS + Chart.js)
-        │  fetch()
-        ▼
-Django dev server (config/)
-        │
-pagination/ app
-  ├── views.py          HTTP layer — validates input, delegates to business modules
-  ├── paginator.py      OffsetPaginator, CursorPaginator, BadCursor
-  ├── benchmark.py      BenchmarkEngine — warm-up + timed iterations + statistics
-  ├── serializers.py    Model → JSON-safe dict (no DRF)
-  ├── urls.py           URL routing
-  ├── models.py         Order model (id, customer_name, total_amount, status, created_at)
-  ├── management/       generate_orders management command
-  ├── templates/        base.html + dashboard.html
-  └── static/           dashboard.css + dashboard.js
-        │
-SQLite (db.sqlite3)
-```
-
-All business logic is separated from views. Views only validate HTTP inputs and delegate. Neither paginator nor benchmark class touches the HTTP request.
+- **`KeysetPaginator`** — eliminates both `COUNT(*)` and `OFFSET` scanning using deterministic single- or multi-column keyset predicates (`WHERE ... LIMIT page_size + 1`) and signed opaque cursors.
+- **`CountlessPaginator`** — keeps familiar 1-based page numbers while eliminating `COUNT(*)` using the `page_size + 1` lookahead fetch.
 
 ---
 
-## Technology Stack
+## 2. Architecture: Core vs. Lab
 
-| Layer | Technology |
-|---|---|
-| Language | Python 3.14 |
-| Framework | Django 6.1 |
-| Database | SQLite (via Django ORM) |
-| Frontend | Django templates + Vanilla JS |
-| Charts | Chart.js 4 (CDN) |
-| Testing | pytest + pytest-django + hypothesis |
-| Dependencies | uv |
-
-No React, no Docker, no PostgreSQL, no npm, no paid services.
-
----
-
-## Project Structure
-
-```
+```text
 QueryPilot/
-├── config/
-│   ├── settings.py          Django settings (DEBUG=True, SQLite)
-│   ├── urls.py              Root URL conf (includes pagination.urls)
-│   └── wsgi.py / asgi.py
-├── pagination/
-│   ├── management/
-│   │   └── commands/
-│   │       └── generate_orders.py   Management command
-│   ├── migrations/
-│   │   └── 0001_initial.py
-│   ├── static/pagination/
-│   │   ├── css/dashboard.css
-│   │   └── js/dashboard.js
-│   ├── templates/pagination/
-│   │   ├── base.html
-│   │   └── dashboard.html
-│   ├── tests/
-│   │   ├── conftest.py
-│   │   ├── test_offset.py      (24 tests)
-│   │   ├── test_cursor.py      (29 tests)
-│   │   ├── test_api.py         (53 tests)
-│   │   └── test_benchmark.py   (14 tests)
-│   ├── admin.py
-│   ├── apps.py
-│   ├── benchmark.py         BenchmarkEngine
-│   ├── models.py            Order model
-│   ├── paginator.py         OffsetPaginator, CursorPaginator
-│   ├── serializers.py       Serialisation helpers
-│   ├── urls.py              App URL patterns
-│   └── views.py             All views (dashboard + 5 API endpoints)
-├── .kiro/
-│   ├── specs/querypilot/    requirements.md, design.md, tasks.md
-│   └── steering/            Project conventions and API contract
-├── .gitignore
-├── LICENSE
-├── README.md
-├── manage.py
-├── pyproject.toml
+├── querypilot/                 # Distributable Core library (no Lab dependencies)
+│   ├── __init__.py             # Public API exports
+│   ├── py.typed                # PEP 561 typing marker
+│   ├── ordering.py             # OrderingInspector, OrderingResult, OrderingField, InvalidOrdering
+│   ├── cursor.py               # KeysetCursor, BadCursorToken, BadCursorValue (v2 + v1 decode)
+│   ├── pages.py                # KeysetPage dataclass
+│   ├── predicate.py            # build_forward_predicate, build_backward_predicate, UnsupportedOrdering
+│   ├── paginator.py            # KeysetPaginator
+│   └── countless.py            # CountlessPaginator, CountlessPage
+├── tests/                      # Standalone Core test suite (independent of Lab)
+│   ├── settings.py             # Isolated SQLite test settings
+│   ├── postgres_settings.py    # Optional env-driven PostgreSQL test settings
+│   ├── combined_settings.py    # Combined Core + Lab test settings (pytest default)
+│   ├── testapp/                # Test-only models (SampleOrder, UUIDRecord)
+│   ├── test_ordering.py
+│   ├── test_keyset.py
+│   ├── test_countless.py
+│   └── test_isolation.py
+├── pagination/                 # QueryPilot Lab (Django demo app, NOT packaged in wheel)
+│   ├── models.py               # Order model
+│   ├── paginator.py            # Comparison OffsetPaginator & legacy ID-only CursorPaginator
+│   ├── benchmark.py            # BenchmarkEngine (4 strategies)
+│   ├── serializers.py          # JSON serialization helpers
+│   ├── views.py / urls.py      # Dashboard & API endpoints
+│   ├── management/commands/    # generate_orders CLI
+│   ├── templates/ & static/    # Vanilla JS + Chart.js 4 dashboard
+│   └── tests/                  # Lab API, benchmark, cursor, offset & integration tests
+├── config/                     # Lab Django project configuration
+├── pyproject.toml              # Build system (Hatchling), metadata, and uv dependency groups
 └── uv.lock
 ```
 
+`querypilot/` does not require adding anything to `INSTALLED_APPS`, defines no models or migrations, and has zero imports from `pagination/` or `config/`.
+
 ---
 
-## Prerequisites
+## 3. Installation and Dependencies
 
-- **Python 3.14+**
-- **[uv](https://docs.astral.sh/uv/)** — Python dependency manager
+**Tested runtime:** Python `>=3.14` (`3.14.6`), Django `>=6.1.3` (`6.1.3`).
+**Dependency manager:** [`uv`](https://docs.astral.sh/uv/).
 
-Install `uv` if you don't have it:
+### Installing QueryPilot Core in another Django project
+
+Build the wheel from this repository and install it directly into another project:
+
 ```bash
-pip install uv
-# or on macOS/Linux:
-curl -LsSf https://astral.sh/uv/install.sh | sh
+uv build
+# Installs only the querypilot package (runtime dependency: django>=6.1.3)
+uv pip install dist/querypilot-0.1.0-py3-none-any.whl
+```
+
+### Installing locally for development (Core + Lab)
+
+```bash
+git clone <your-repo-url>
+cd QueryPilot
+
+# Installs runtime + dev dependencies (pytest, pytest-django, hypothesis)
+uv sync
+```
+
+*(Optional PostgreSQL test driver `psycopg[binary]` is kept in the separate `postgres` dependency group and is not installed by default `uv sync`.)*
+
+---
+
+## 4. Quick-Start Examples
+
+### Keyset pagination in a Django project
+
+```python
+from querypilot import KeysetPaginator, BadCursorToken, BadCursorValue
+
+qs = Order.objects.filter(status="completed").order_by("-created_at", "id")
+paginator = KeysetPaginator(qs, page_size=25)
+
+# First page
+page1 = paginator.get_page()
+for obj in page1.results:
+    print(obj.id, obj.created_at)
+
+# Next page
+if page1.has_next:
+    page2 = paginator.get_page(cursor=page1.next_cursor, direction="next")
+
+# Previous page (returns results in original queryset order)
+if page2.has_previous:
+    back_to_page1 = paginator.get_page(cursor=page2.previous_cursor, direction="prev")
+```
+
+### Countless pagination in a Django project
+
+```python
+from querypilot import CountlessPaginator
+
+qs = Order.objects.order_by("id")
+paginator = CountlessPaginator(qs, page_size=20)
+
+page = paginator.get_page(2)
+# page.results      -> up to 20 Order instances
+# page.has_next     -> True/False (determined via LIMIT 21 fetch, zero COUNT(*))
+# page.has_previous -> True when page > 1
+# page.total_count  -> None
+# page.total_pages  -> None
 ```
 
 ---
 
-## Setup
+## 5. Keyset Pagination Usage
+
+`KeysetPaginator(queryset, page_size=20, cursor_salt=None, cursor_max_age=None)`:
+
+- Accepts any positive integer `page_size >= 1`.
+- Inspects `queryset` ordering via `OrderingInspector` during initialization.
+- Fetches `page_size + 1` rows per page to determine `has_next` (or `has_previous` when navigating backward) without executing `COUNT(*)`.
+- Supports ascending, descending, and mixed-direction multi-column orderings (e.g., `order_by("-created_at", "id")`), `UUIDField` primary keys, `DecimalField`, `DateTimeField`, `DateField`, `int`, `float`, `bool`, and `str`.
+
+`KeysetPage` fields:
+- `results`: `list` of ORM model instances in the queryset's requested presentation order.
+- `next_cursor`: `str | None` — signed token to pass with `direction="next"`.
+- `previous_cursor`: `str | None` — signed token to pass with `direction="prev"`.
+- `page_size`: `int`
+- `has_next`: `bool`
+- `has_previous`: `bool`
+
+---
+
+## 6. Countless Pagination Usage
+
+`CountlessPaginator(queryset, page_size=20)`:
+
+- Accepts any positive integer `page_size >= 1`.
+- `get_page(page_number: int) -> CountlessPage` accepts any positive integer `page_number >= 1`.
+- Executes a single `OFFSET/LIMIT` query requesting `page_size + 1` rows.
+- Returns `CountlessPage` with `total_count=None` and `total_pages=None`.
+- Use when the UI needs page-number arithmetic without `COUNT(*)`, while noting that deep page offsets still scan and discard prior rows.
+
+---
+
+## 7. Ordering Requirements and Validation
+
+`OrderingInspector(queryset).inspect() -> OrderingResult` validates queryset orderings before building predicates:
+
+- **Supported tokens:** Plain strings (`"id"`, `"-created_at"`) and `OrderBy(F("field"), ...)` expressions.
+- **Rejected tokens (`InvalidOrdering`):**
+  - Unordered querysets or explicitly cleared ordering (`.order_by()`).
+  - Non-existent or non-concrete fields.
+  - Related-field traversals (`"user__id"`).
+  - Random ordering (`"?"`).
+  - Arbitrary SQL expressions (`RawSQL`, `Lower`, `Coalesce`, etc.).
+- **Determinism check (`is_deterministic`):** `KeysetPaginator` requires deterministic ordering—at least one non-nullable primary key or `unique=True` field, or full coverage by an unconditional `UniqueConstraint` or `Meta.unique_together`. Non-deterministic orderings (e.g. `.order_by("status")` alone) raise `InvalidOrdering`.
+- **Nullable ordering fields (`UnsupportedOrdering`):** Ordering fields with `null=True` are flagged by `OrderingInspector` (`has_nullable_fields=True`, with advisory warnings) and rejected by `KeysetPaginator` and predicate builders (`UnsupportedOrdering`), avoiding cross-database `NULLS FIRST` / `NULLS LAST` inconsistencies.
+
+---
+
+## 8. Cursor Behavior and Security
+
+`KeysetCursor(salt="querypilot.keyset", max_age=3600)` signs cursor payloads with `django.core.signing` (HMAC-SHA256) and enforces expiry (`max_age` seconds).
+
+- **Version 2 format (default on encode):**
+  ```json
+  {"ver": 2, "v": {"created_at": ["dt", "2026-06-01T12:00:00+00:00"], "id": 42}, "d": "next"}
+  ```
+  Typed values (`datetime.datetime`, `datetime.date`, `decimal.Decimal`, `uuid.UUID`) are encoded as 2-element JSON arrays (`["dt", ...]`, `["d", ...]`, `["dec", ...]`, `["uuid", ...]`), while `str` values are native JSON strings. Ordinary strings starting with `"dt:"`, `"d:"`, `"dec:"`, or `"uuid:"` never collide with typed values.
+- **Backward compatibility:** Version 1 tokens (without `"ver"`) remain decodable on `decode()` until they expire.
+- **Error handling:**
+  - Tampered, expired, malformed JSON, wrong-version, or field-mismatched tokens raise `BadCursorToken`.
+  - Unsupported encode types or malformed typed payloads raise `BadCursorValue`.
+  - In the Lab API, both map cleanly to HTTP `400 {"error": "invalid_cursor"}`.
+
+---
+
+## 9. Forward and Backward Navigation
+
+- **First page:** `paginator.get_page()` (`cursor=None`). `previous_cursor` is `None`, `has_previous` is `False`.
+- **Forward (`direction="next"`):** Uses `build_forward_predicate(...)` (`(f0 > v0) OR (f0 = v0 AND f1 > v1) ...`, inverted per descending field) and encodes `results[-1]` into `next_cursor` (when `has_next=True`) and `results[0]` into `previous_cursor`.
+- **Backward (`direction="prev"`):** Uses `build_backward_predicate(...)` on `queryset.reverse()`, fetches `page_size + 1` rows, reverses the slice in Python to restore original presentation order, encodes `results[0]` into `previous_cursor` (when `has_previous=True`), and encodes `results[-1]` into `next_cursor` so subsequent forward navigation resumes seamlessly without skipping boundary rows.
+- **Empty & single-record querysets:** Return `has_next=False`, `has_previous=False`, `next_cursor=None`, `previous_cursor=None`.
+
+---
+
+## 10. Running the Lab Dashboard & API
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/your-username/querypilot.git
-cd querypilot
-
-# 2. Install all dependencies (creates .venv automatically)
-uv sync --all-groups
-
-# 3. Apply database migrations
+# Apply SQLite migrations for the Lab demo app
 uv run python manage.py migrate
-```
 
----
-
-## Generate Sample Data
-
-```bash
-# 1,000 orders (clears existing data first)
+# Generate sample Order records (1000, 10000, or 50000)
 uv run python manage.py generate_orders --count 1000 --clear
 
-# 10,000 orders
-uv run python manage.py generate_orders --count 10000 --clear
-
-# 50,000 orders
-uv run python manage.py generate_orders --count 50000 --clear
-```
-
-Valid `--count` values: `1000`, `10000`, `50000`.  
-Omit `--clear` to append to existing data.
-
----
-
-## Run the Application
-
-```bash
+# Start the development server at http://127.0.0.1:8000/
 uv run python manage.py runserver
 ```
 
-Open **http://localhost:8000** in your browser.
+**Lab HTTP Routes (`pagination/urls.py`):**
+- `GET /` — Interactive dashboard (Dataset generator, 4-strategy Pagination Explorer, Chart.js + table Benchmark)
+- `GET /api/orders/offset/?page=1&page_size=20`
+- `GET /api/orders/cursor/?cursor=<token>&direction=next&page_size=20`
+- `GET /api/orders/keyset/?cursor=<token>&direction=next&page_size=20&ordering=id`
+- `GET /api/orders/countless/?page=1&page_size=20`
+- `POST /api/benchmark/` — Accepts `dataset_size`, `page_size`, `page_depths`, `iterations`, and optional `methods` (defaults to `["offset", "cursor"]` for backward compatibility; accepts any non-empty subset of `["offset", "cursor", "keyset", "countless"]`)
+- `POST /api/data/generate/` — Body `{"count": 1000|10000|50000, "clear": true|false}`
+- `DELETE /api/data/clear/`
 
 ---
 
-## Run Tests
+## 11. SQLite and PostgreSQL Testing
+
+SQLite is the default local development and test backend.
+
+```bash
+# Full test suite (Core + Lab, SQLite via tests.combined_settings)
+uv run pytest
+
+# Isolated Core library suite (SQLite via tests.settings, without Lab apps)
+uv run pytest tests --ds=tests.settings
+```
+
+### Optional PostgreSQL Testing (Core Library)
+
+PostgreSQL testing uses `psycopg` 3 (`psycopg[binary]`) via the optional `postgres` dependency group. Credentials are read strictly from environment variables—never hardcoded.
+
+**Environment variables:**
+- Option A: `DATABASE_URL` (e.g. `postgresql://<user>:<password>@<host>:5432/<dbname>?sslmode=require`)
+- Option B: `PGDATABASE` (or `POSTGRES_DB`) and `PGUSER` (or `POSTGRES_USER`) required; optional `PGPASSWORD` / `POSTGRES_PASSWORD`, `PGHOST` / `POSTGRES_HOST` (default `localhost`), `PGPORT` / `POSTGRES_PORT` (default `5432`), `PGSSLMODE`, and `PG_TEST_DATABASE`.
+
+```bash
+uv run --group postgres pytest tests --ds=tests.postgres_settings
+```
+
+*(Prefer a direct/unpooled endpoint if using a hosted provider with PgBouncer so Django test database creation and teardown are not blocked by pooled sessions.)*
+
+### Verified PostgreSQL Scope & Observed Query Plans
+
+The isolated Core suite (**199 passed**) has been verified against **PostgreSQL 17.12** (`Python 3.14.6`, `Django 6.1.3`), covering single/multi-column ordering, mixed ASC/DESC directions, forward/backward/roundtrip navigation, duplicate tiebreakers, microsecond `TIMESTAMPTZ`, `NUMERIC` (`DecimalField`), native `UUIDField` PKs, v2/v1 cursors, `CountlessPaginator`, and `OrderingInspector`.
+
+`EXPLAIN ANALYZE` inspection on PostgreSQL 17.12 (2,000 rows) showed:
+- Single-column PK keyset predicates (`WHERE id > ... ORDER BY id LIMIT 21`) use an `Index Scan` with `Index Cond: (id > ...)`.
+- Multi-column OR-expanded predicates (`(created_at > ...) OR (created_at = ... AND id > ...)`) execute cleanly, but even with a composite `(created_at, id)` index PostgreSQL applies the OR predicate as an `Index Scan` row `Filter` rather than a B-tree `Index Cond` seek.
+
+---
+
+## 12. Benchmark Methodology and Interpretation
+
+`BenchmarkEngine` (`pagination/benchmark.py`) compares `offset`, `cursor`, `keyset`, and `countless` across configurable `dataset_size`, `page_size`, `page_depths`, and `iterations`:
+
+1. **Pre-flight navigation (untimed):** Arithmetically computes offset for `offset`/`countless`, and navigates `depth - 1` pages forward for `cursor`/`keyset`.
+2. **Warm-up:** Runs 1 discarded call to warm the SQLite page cache.
+3. **Timed iterations:** Runs `iterations` calls with `time.perf_counter()` (with **no** query-capture hooks active during timing) and computes `median_time_ms`, `min_time_ms`, and `max_time_ms`.
+4. **Separate query-count pass:** Runs 1 un-timed call inside Django's `CaptureQueriesContext` (accurate regardless of `DEBUG`), recording `query_count` (`2` for `offset`, `1` for `cursor`/`keyset`/`countless`).
+5. **Explicit count semantics:** Sets `uses_count` from strategy semantics (`True` for `offset`, `False` for `cursor`/`keyset`/`countless`), independent of query-log heuristics.
+
+**Interpreting results fairly:**
+- Benchmark results reflect single-process, warm-cache SQLite execution and are valid only for relative comparison on that local setup—not universal or PostgreSQL latency guarantees.
+- In the Lab `Order` schema, `offset`, `cursor`, and `countless` order by primary key `id`, whereas `keyset` benchmarks compound `("created_at", "id")` ordering without a composite index on `(created_at, id)`.
+
+---
+
+## 13. Known Limitations and Unsupported Cases
+
+- **Nullable ordering fields:** `KeysetPaginator` and predicate builders raise `UnsupportedOrdering` for fields with `null=True`.
+- **Non-deterministic orderings:** Orderings without a non-nullable unique/PK field or unconditional `UniqueConstraint`/`unique_together` are rejected (`InvalidOrdering`).
+- **Related-field / expression orderings:** `OrderingInspector` rejects `__` traversals, `"?"`, `RawSQL`, `Lower`, `Coalesce`, etc.
+- **No total counts in Keyset/Countless:** `total_count` and `total_pages` are omitted (`KeysetPage`) or `None` (`CountlessPage`) by design.
+- **Concurrent writes:** Standard keyset pagination semantics apply—rows inserted or deleted near a page boundary during traversal can shift adjacent pages.
+- **Lab database scope:** `pagination/` API, benchmark, and dashboard have only been verified on SQLite.
+- **Supported versions:** Tested only on Python `3.14.6` (`>=3.14`), Django `6.1.3` (`>=6.1.3`), SQLite, and PostgreSQL `17.12` (Core only).
+
+---
+
+## 14. Development Setup and Contribution Guidelines
+
+Before opening a pull request or cutting a build, verify all checks pass locally:
 
 ```bash
 uv run pytest
+uv run pytest tests --ds=tests.settings
+uv run python manage.py check
+uv run python manage.py makemigrations --check --dry-run
+uv lock --check
+git diff --check
+uv build
 ```
 
-Expected output: **117 passed**.
+Contributions should keep `querypilot/` independent of `pagination/` and `config/`, add tests under `tests/` for Core behavior (or `pagination/tests/` for Lab behavior), and avoid adding unnecessary runtime dependencies.
 
 ---
 
-## API Reference
+## License
 
-All requests use `Content-Type: application/json` where a body is required.
-
-### GET `/api/orders/offset/`
-
-Fetch a page of orders using OFFSET/LIMIT.
-
-| Parameter | Type | Default | Valid values |
-|---|---|---|---|
-| `page` | integer | 1 | ≥ 1 |
-| `page_size` | integer | 20 | 10, 20, 50, 100 |
-
-**Example:**
-```bash
-curl "http://localhost:8000/api/orders/offset/?page=5&page_size=20"
-```
-
-**Response:**
-```json
-{
-  "results": [{"id": 81, "customer_name": "...", "total_amount": "142.50", "status": "completed", "created_at": "2026-11-28T05:44:00+00:00"}],
-  "page": 5,
-  "page_size": 20,
-  "total_count": 1000,
-  "total_pages": 50,
-  "has_next": true,
-  "has_previous": true,
-  "sql": "SELECT ... LIMIT 20 OFFSET 80",
-  "execution_time_ms": 1.234
-}
-```
-
----
-
-### GET `/api/orders/cursor/`
-
-Fetch a page of orders using cursor/keyset pagination.
-
-| Parameter | Type | Default | Valid values |
-|---|---|---|---|
-| `cursor` | string | (absent = first page) | signed token from previous response |
-| `direction` | string | `next` | `next`, `prev` |
-| `page_size` | integer | 20 | 10, 20, 50, 100 |
-
-**Example — first page:**
-```bash
-curl "http://localhost:8000/api/orders/cursor/"
-```
-
-**Example — next page:**
-```bash
-curl "http://localhost:8000/api/orders/cursor/?cursor=<next_cursor_token>&direction=next"
-```
-
-**Response:**
-```json
-{
-  "results": [...],
-  "next_cursor": "signed:token",
-  "previous_cursor": null,
-  "page_size": 20,
-  "has_next": true,
-  "has_previous": false,
-  "sql": "SELECT ... WHERE id > 20 LIMIT 21",
-  "execution_time_ms": 0.876
-}
-```
-
----
-
-### POST `/api/data/generate/`
-
-Generate sample Order records.
-
-```bash
-curl -X POST http://localhost:8000/api/data/generate/ \
-  -H "Content-Type: application/json" \
-  -d '{"count": 10000, "clear": true}'
-```
-
-**Response:** `{"created": 10000, "total": 10000}`
-
----
-
-### DELETE `/api/data/clear/`
-
-Delete all Order records.
-
-```bash
-curl -X DELETE http://localhost:8000/api/data/clear/
-```
-
-**Response:** `{"deleted": 10000}`
-
----
-
-### POST `/api/benchmark/`
-
-Run a timing benchmark comparing OFFSET and cursor pagination.
-
-```bash
-curl -X POST http://localhost:8000/api/benchmark/ \
-  -H "Content-Type: application/json" \
-  -d '{
-    "dataset_size": 10000,
-    "page_size": 20,
-    "page_depths": [1, 10, 100, 500],
-    "iterations": 5
-  }'
-```
-
-| Parameter | Type | Default | Valid values |
-|---|---|---|---|
-| `dataset_size` | integer | — | 1000, 10000, 50000 |
-| `page_size` | integer | 20 | 10, 20, 50, 100 |
-| `page_depths` | list[int] | [1,10,50,100] | each ≥ 1 |
-| `iterations` | integer | 5 | 2–20 |
-
-**Response:**
-```json
-{
-  "results": [
-    {"method": "offset", "page_depth": 1, "median_time_ms": 0.45, "min_time_ms": 0.41, "max_time_ms": 0.52, "query_count": 2, "result_count": 20},
-    {"method": "cursor", "page_depth": 1, "median_time_ms": 0.38, "min_time_ms": 0.35, "max_time_ms": 0.44, "query_count": 1, "result_count": 20}
-  ],
-  "limitations": ["SQLite page cache warms up after the first query...", "..."]
-}
-```
-
----
-
-## Benchmark Methodology
-
-1. **Pre-flight navigation** — cursor method navigates to the target page depth without timing (to obtain the starting cursor).
-2. **Warm-up** — one iteration is run and discarded to warm the SQLite page cache.
-3. **Measured iterations** — `N` timed iterations using `time.perf_counter()`.
-4. **Reported statistic** — `statistics.median(times)` is reported as the representative time. Min and max are also included.
-
-Every benchmark response includes a `limitations` array disclosing factors that affect result interpretation (page cache, single-process, Python overhead, etc.).
-
-**Important:** Results are for relative comparison between methods on the same machine — not absolute performance guarantees.
-
----
-
-## How Cursor Pagination Works
-
-**OFFSET query (page 500, page_size 20):**
-```sql
-SELECT * FROM pagination_order ORDER BY id LIMIT 20 OFFSET 9980;
-```
-The database scans 9,980 rows and discards them before returning 20.
-
-**Cursor query (equivalent depth):**
-```sql
-SELECT * FROM pagination_order WHERE id > 9980 ORDER BY id LIMIT 21;
-```
-The database seeks directly to `id = 9980` via the primary key B-tree index — no rows are scanned and discarded.
-
-Cursors are signed with `django.core.signing` (HMAC-SHA256) so they cannot be tampered with or forged. Any manipulation returns HTTP 400.
-
-**Known limitations of cursor pagination:**
-- No random access — you cannot jump to page 500 without navigating pages 1–499 first.
-- No total row count without an extra COUNT query.
-- Inserting records between fetches may cause a record to appear on two consecutive pages.
-- Deleting the cursor-boundary record may cause a gap; forward navigation skips to the next available id.
-
----
-
-## Security Notes
-
-- `DEBUG = True` is set for development — required for SQL capture via `connection.queries`. Never deploy with `DEBUG = True`.
-- `SECRET_KEY` in `settings.py` is the insecure default from `django-admin startproject`. Replace it with a strong random key before any public deployment.
-- Cursors use `django.core.signing` with a project-specific salt and expire after 1 hour.
-- All API views use Django's ORM — no raw SQL, no injection risk.
-- POST/DELETE API views are `@csrf_exempt` for JSON API access — appropriate for a local dev tool. Add CSRF or token auth before any production exposure.
-
----
-
-## Limitations and Future Improvements
-
-| Limitation | Notes |
-|---|---|
-| SQLite only | Adding PostgreSQL would require a composite index on `(created_at, id)` for time-ordered cursor pagination |
-| Single-field cursor | A multi-field cursor `(created_at, id)` would support stable ordering with tied timestamps |
-| No auth | Add `django-allauth` or token auth if exposing over a network |
-| No async views | Django async views would allow parallel benchmark runs |
-| Benchmark page cache | Results reflect warm-cache performance; cold-start numbers would be higher for both methods |
-
----
-
-## Licence
-
-[MIT](LICENSE)
+See [LICENSE](LICENSE) (MIT License).

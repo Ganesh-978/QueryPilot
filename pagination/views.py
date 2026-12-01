@@ -246,12 +246,14 @@ class BenchmarkAPIView(View):
 
         # --- page_depths ---
         page_depths_raw = data.get("page_depths", DEFAULT_PAGE_DEPTHS)
-        if not isinstance(page_depths_raw, list):
-            return _error("invalid_page_depths", "page_depths must be a list of integers.")
+        if not isinstance(page_depths_raw, list) or not page_depths_raw:
+            return _error("invalid_page_depths", "page_depths must be a non-empty list of integers.")
         try:
+            if any(isinstance(d, bool) for d in page_depths_raw):
+                raise TypeError
             page_depths = [int(d) for d in page_depths_raw]
         except (TypeError, ValueError):
-            return _error("invalid_page_depths", "page_depths must be a list of integers.")
+            return _error("invalid_page_depths", "page_depths must be a non-empty list of integers.")
         if any(d < 1 for d in page_depths):
             return _error("invalid_page_depths", "All page_depths must be >= 1.")
 

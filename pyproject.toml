@@ -30,6 +30,12 @@ dev = [
     "pytest>=9.2.0",
     "pytest-django>=4.14.0",
 ]
+postgres = [
+    "psycopg[binary]>=3.2",
+]
+
+[tool.uv]
+default-groups = ["dev"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["querypilot"]
