@@ -18,15 +18,15 @@
 // ──────────────────────────────────────────────────────────────────────────
 
 const state = {
-  method: "offset",        // "offset" | "cursor"
+  method: "offset",        // "offset" | "cursor" | "keyset" | "countless"
   pageSize: 20,
-  // OFFSET state
+  // OFFSET / countless state
   currentPage: 1,
   totalPages: 1,
   totalCount: 0,
-  // Cursor state
-  cursorStack: [],          // stack of previous_cursor values for back-nav
-  currentCursor: null,      // cursor used to fetch the current page
+  // Cursor / keyset state
+  cursorStack: [],
+  currentCursor: null,
   nextCursor: null,
   previousCursor: null,
   hasNext: false,
@@ -57,6 +57,8 @@ const els = {
   // Pagination
   btnMethodOffset:    $("btn-method-offset"),
   btnMethodCursor:    $("btn-method-cursor"),
+  btnMethodKeyset:    $("btn-method-keyset"),
+  btnMethodCountless: $("btn-method-countless"),
   pageSizeSelect:     $("page-size-select"),
   btnFirst:           $("btn-first"),
   btnPrev:            $("btn-prev"),
@@ -66,6 +68,7 @@ const els = {
   metricTime:         $("metric-time"),
   metricMethod:       $("metric-method"),
   metricCount:        $("metric-count"),
+  metricTotal:        $("metric-total"),
   sqlDisplay:         $("sql-display"),
   // Benchmark
   benchDatasetSize:   $("bench-dataset-size"),
@@ -153,9 +156,12 @@ function friendlyError(data) {
       invalid_page: "Invalid page number.",
       invalid_page_size: "Invalid page size.",
       invalid_cursor: "The page cursor is invalid or has expired. Please start from the first page.",
+      invalid_direction: "Invalid pagination direction.",
+      invalid_ordering: "Unsupported ordering parameter.",
       invalid_count: "Invalid dataset size.",
       dataset_mismatch: `Dataset mismatch: database has ${data.current_count?.toLocaleString()} rows but benchmark requested ${data.requested?.toLocaleString()}. Generate the correct dataset first.`,
       invalid_iterations: "Invalid iteration count.",
+      invalid_methods: "Invalid benchmark strategy selection.",
       internal_error: "A server error occurred. Check the Django console.",
       network_error: `Network error: ${data.detail}`,
     };
@@ -197,18 +203,35 @@ function renderMetrics() {
   els.metricTime.textContent   = state.executionTimeMs
     ? `${state.executionTimeMs.toFixed(3)} ms`
     : "—";
-  els.metricMethod.textContent = state.method === "offset" ? "OFFSET" : "Cursor";
+  const methodLabels = { offset: "OFFSET", cursor: "Cursor (ID)", keyset: "Keyset", countless: "Countless" };
+  els.metricMethod.textContent = methodLabels[state.method] || state.method;
   els.metricCount.textContent  = state.results.length;
   els.sqlDisplay.textContent   = state.sql || "No query executed yet.";
+  if (els.metricTotal) {
+    if (state.method === "offset") {
+      els.metricTotal.textContent = state.totalCount > 0
+        ? `${state.totalCount.toLocaleString()} (page ${state.currentPage}/${state.totalPages})`
+        : (state.totalCount === 0 ? "0" : "—");
+    } else {
+      els.metricTotal.textContent = "N/A (no COUNT)";
+    }
+  }
 }
 
 function renderPaginationNav() {
-  if (state.method === "offset") {
+  const isOffsetLike = state.method === "offset" || state.method === "countless";
+  if (isOffsetLike) {
     els.btnPrev.disabled = !state.hasPrevious;
     els.btnNext.disabled = !state.hasNext;
-    els.paginationInfo.textContent = state.totalCount > 0
-      ? `Page ${state.currentPage} of ${state.totalPages} — ${state.totalCount.toLocaleString()} total records`
-      : "";
+    if (state.method === "offset" && state.totalCount > 0) {
+      els.paginationInfo.textContent =
+        `Page ${state.currentPage} of ${state.totalPages} — ${state.totalCount.toLocaleString()} total records`;
+    } else if (state.method === "countless") {
+      els.paginationInfo.textContent = `Page ${state.currentPage}` +
+        (state.hasNext ? " (more exist)" : " (last page)");
+    } else {
+      els.paginationInfo.textContent = "";
+    }
   } else {
     els.btnPrev.disabled = !state.hasPrevious;
     els.btnNext.disabled = !state.hasNext;
@@ -287,20 +310,85 @@ async function fetchCursorPage(cursor, direction) {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// First page (resets all pagination state)
+// Page fetching — Keyset (querypilot library)
 // ──────────────────────────────────────────────────────────────────────────
+
+async function fetchKeysetPage(cursor, direction) {
+  let url = `/api/orders/keyset/?page_size=${state.pageSize}&direction=${direction}&ordering=id`;
+  if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
+
+  setLoading(true);
+  const { ok, data } = await apiGet(url);
+  setLoading(false);
+
+  if (!ok) {
+    showNotification(friendlyError(data), "error");
+    return;
+  }
+
+  state.results         = data.results;
+  state.nextCursor      = data.next_cursor;
+  state.previousCursor  = data.previous_cursor;
+  state.hasNext         = data.has_next;
+  state.hasPrevious     = data.has_previous;
+  state.sql             = data.sql;
+  state.executionTimeMs = data.execution_time_ms;
+
+  renderTable(state.results);
+  renderMetrics();
+  renderPaginationNav();
+  hideNotification();
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Page fetching — Countless (count-free offset)
+// ──────────────────────────────────────────────────────────────────────────
+
+async function fetchCountlessPage(page) {
+  const url = `/api/orders/countless/?page=${page}&page_size=${state.pageSize}`;
+  setLoading(true);
+  const { ok, data } = await apiGet(url);
+  setLoading(false);
+
+  if (!ok) {
+    showNotification(friendlyError(data), "error");
+    return;
+  }
+
+  state.results       = data.results;
+  state.currentPage   = data.page;
+  state.hasNext       = data.has_next;
+  state.hasPrevious   = data.has_previous;
+  state.sql           = data.sql;
+  state.executionTimeMs = data.execution_time_ms;
+  // No total_count for countless
+  state.totalCount    = 0;
+  state.totalPages    = 0;
+
+  renderTable(state.results);
+  renderMetrics();
+  renderPaginationNav();
+  hideNotification();
+}
 
 async function goFirstPage() {
   if (state.method === "offset") {
     state.currentPage = 1;
     await fetchOffsetPage(1);
+  } else if (state.method === "countless") {
+    state.currentPage = 1;
+    await fetchCountlessPage(1);
   } else {
-    // Reset cursor state
+    // cursor or keyset
     state.cursorStack   = [];
     state.currentCursor = null;
     state.nextCursor    = null;
     state.previousCursor = null;
-    await fetchCursorPage(null, "next");
+    if (state.method === "keyset") {
+      await fetchKeysetPage(null, "next");
+    } else {
+      await fetchCursorPage(null, "next");
+    }
   }
 }
 
@@ -310,8 +398,10 @@ async function goFirstPage() {
 
 function onMethodToggle(method) {
   state.method = method;
-  els.btnMethodOffset.classList.toggle("active", method === "offset");
-  els.btnMethodCursor.classList.toggle("active",  method === "cursor");
+  els.btnMethodOffset.classList.toggle("active",    method === "offset");
+  els.btnMethodCursor.classList.toggle("active",    method === "cursor");
+  els.btnMethodKeyset.classList.toggle("active",    method === "keyset");
+  els.btnMethodCountless.classList.toggle("active", method === "countless");
   goFirstPage();
 }
 
@@ -363,20 +453,24 @@ async function onClear() {
 async function onPrev() {
   if (state.method === "offset") {
     if (state.currentPage > 1) await fetchOffsetPage(state.currentPage - 1);
+  } else if (state.method === "countless") {
+    if (state.currentPage > 1) await fetchCountlessPage(state.currentPage - 1);
+  } else if (state.method === "keyset") {
+    if (state.previousCursor) await fetchKeysetPage(state.previousCursor, "prev");
   } else {
-    if (state.previousCursor) {
-      await fetchCursorPage(state.previousCursor, "prev");
-    }
+    if (state.previousCursor) await fetchCursorPage(state.previousCursor, "prev");
   }
 }
 
 async function onNext() {
   if (state.method === "offset") {
     await fetchOffsetPage(state.currentPage + 1);
+  } else if (state.method === "countless") {
+    await fetchCountlessPage(state.currentPage + 1);
+  } else if (state.method === "keyset") {
+    if (state.nextCursor) await fetchKeysetPage(state.nextCursor, "next");
   } else {
-    if (state.nextCursor) {
-      await fetchCursorPage(state.nextCursor, "next");
-    }
+    if (state.nextCursor) await fetchCursorPage(state.nextCursor, "next");
   }
 }
 
@@ -388,6 +482,15 @@ async function onRunBenchmark() {
   const datasetSize = parseInt(els.benchDatasetSize.value, 10);
   const pageSize    = parseInt(els.benchPageSize.value, 10);
   const iterations  = parseInt(els.benchIterations.value, 10);
+  const selectedMethods = Array.from(
+    document.querySelectorAll('input[name="bench-method"]:checked')
+  ).map((el) => el.value);
+
+  if (selectedMethods.length === 0) {
+    showNotification("Select at least one pagination strategy to benchmark.", "error");
+    return;
+  }
+
   const pageDefaults = [1, 10, 50, 100].filter((d) => d * pageSize <= datasetSize);
   const pageDepths  = pageDefaults.length > 0 ? pageDefaults : [1];
 
@@ -397,6 +500,7 @@ async function onRunBenchmark() {
     page_size:    pageSize,
     page_depths:  pageDepths,
     iterations,
+    methods:      selectedMethods,
   });
   setLoading(false);
 
@@ -422,13 +526,27 @@ function renderBenchmarkResults(data) {
   const depths  = [...new Set(results.map((r) => r.page_depth))].sort((a, b) => a - b);
   const labels  = depths.map((d) => `Page ${d}`);
 
-  const offsetData = depths.map((d) => {
-    const r = results.find((r) => r.method === "offset" && r.page_depth === d);
-    return r ? r.median_time_ms : null;
-  });
-  const cursorData = depths.map((d) => {
-    const r = results.find((r) => r.method === "cursor" && r.page_depth === d);
-    return r ? r.median_time_ms : null;
+  const methodConfig = {
+    offset:    { label: "OFFSET (ms)",    bg: "rgba(224,82,82,0.75)",   border: "rgba(224,82,82,1)"   },
+    cursor:    { label: "Cursor ID (ms)", bg: "rgba(91,141,239,0.75)",  border: "rgba(91,141,239,1)"  },
+    keyset:    { label: "Keyset (ms)",    bg: "rgba(82,199,126,0.75)",  border: "rgba(82,199,126,1)"  },
+    countless: { label: "Countless (ms)", bg: "rgba(224,168,74,0.75)",  border: "rgba(224,168,74,1)"  },
+  };
+
+  const presentMethods = [...new Set(results.map((r) => r.method))];
+  const datasets = presentMethods.map((method) => {
+    const cfg = methodConfig[method] || { label: method, bg: "rgba(150,150,150,0.75)", border: "rgba(150,150,150,1)" };
+    return {
+      label: cfg.label,
+      data: depths.map((d) => {
+        const r = results.find((r) => r.method === method && r.page_depth === d);
+        return r ? r.median_time_ms : null;
+      }),
+      backgroundColor: cfg.bg,
+      borderColor:     cfg.border,
+      borderWidth: 1,
+      borderRadius: 4,
+    };
   });
 
   if (state.benchmarkChart) {
@@ -441,24 +559,7 @@ function renderBenchmarkResults(data) {
     type: "bar",
     data: {
       labels,
-      datasets: [
-        {
-          label: "OFFSET (median ms)",
-          data: offsetData,
-          backgroundColor: "rgba(224,82,82,0.75)",
-          borderColor:     "rgba(224,82,82,1)",
-          borderWidth: 1,
-          borderRadius: 4,
-        },
-        {
-          label: "Cursor (median ms)",
-          data: cursorData,
-          backgroundColor: "rgba(91,141,239,0.75)",
-          borderColor:     "rgba(91,141,239,1)",
-          borderWidth: 1,
-          borderRadius: 4,
-        },
-      ],
+      datasets,
     },
     options: {
       responsive: true,
@@ -490,22 +591,24 @@ function renderBenchmarkResults(data) {
   });
 
   // ── Results table ───────────────────────────────────────────
+  const methodLabels2 = { offset: "OFFSET", cursor: "Cursor (ID)", keyset: "Keyset", countless: "Countless" };
   const thead = `
     <thead>
       <tr>
         <th>Method</th><th>Page Depth</th><th>Median (ms)</th>
         <th>Min (ms)</th><th>Max (ms)</th>
-        <th>Queries</th><th>Records</th>
+        <th>Queries</th><th>COUNT(*)</th><th>Records</th>
       </tr>
     </thead>`;
   const tbody = results.map((r) => `
     <tr>
-      <td>${r.method === "offset" ? "OFFSET" : "Cursor"}</td>
+      <td>${methodLabels2[r.method] || r.method}</td>
       <td>${r.page_depth}</td>
       <td><strong>${r.median_time_ms.toFixed(4)}</strong></td>
       <td>${r.min_time_ms.toFixed(4)}</td>
       <td>${r.max_time_ms.toFixed(4)}</td>
       <td>${r.query_count}</td>
+      <td>${r.uses_count ? "✓ Yes" : "✗ No"}</td>
       <td>${r.result_count}</td>
     </tr>`).join("");
   els.benchTableWrapper.innerHTML =
@@ -518,8 +621,10 @@ function renderBenchmarkResults(data) {
 
 document.addEventListener("DOMContentLoaded", () => {
   // Wire events
-  els.btnMethodOffset.addEventListener("click", () => onMethodToggle("offset"));
-  els.btnMethodCursor.addEventListener("click", () => onMethodToggle("cursor"));
+  els.btnMethodOffset.addEventListener("click",    () => onMethodToggle("offset"));
+  els.btnMethodCursor.addEventListener("click",    () => onMethodToggle("cursor"));
+  els.btnMethodKeyset.addEventListener("click",    () => onMethodToggle("keyset"));
+  els.btnMethodCountless.addEventListener("click", () => onMethodToggle("countless"));
   els.pageSizeSelect.addEventListener("change", onPageSizeChange);
   els.btnFirst.addEventListener("click",    goFirstPage);
   els.btnPrev.addEventListener("click",     onPrev);

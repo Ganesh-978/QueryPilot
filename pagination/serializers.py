@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from pagination.models import Order
     from pagination.paginator import CursorPage, OffsetPage
     from pagination.benchmark import BenchmarkResult
+    from querypilot.pages import KeysetPage
+    from querypilot.countless import CountlessPage
 
 
 def serialize_order(order: "Order") -> dict:
@@ -66,8 +68,38 @@ def serialize_benchmark_result(result: "BenchmarkResult") -> dict:
                 "max_time_ms": round(r.max_time_ms, 4),
                 "query_count": r.query_count,
                 "result_count": r.result_count,
+                "uses_count": getattr(r, "uses_count", False),
             }
             for r in result.results
         ],
         "limitations": result.limitations,
+    }
+
+
+def serialize_keyset_page(page: "KeysetPage", sql: str = "", execution_time_ms: float = 0.0) -> dict:
+    """Convert a KeysetPage (from querypilot library) to a JSON-safe dict."""
+    return {
+        "results": [serialize_order(o) for o in page.results],
+        "next_cursor": page.next_cursor,
+        "previous_cursor": page.previous_cursor,
+        "page_size": page.page_size,
+        "has_next": page.has_next,
+        "has_previous": page.has_previous,
+        "sql": sql,
+        "execution_time_ms": round(execution_time_ms, 4),
+    }
+
+
+def serialize_countless_page(page: "CountlessPage", sql: str = "", execution_time_ms: float = 0.0) -> dict:
+    """Convert a CountlessPage (from querypilot library) to a JSON-safe dict."""
+    return {
+        "results": [serialize_order(o) for o in page.results],
+        "page": page.page,
+        "page_size": page.page_size,
+        "has_next": page.has_next,
+        "has_previous": page.has_previous,
+        "total_count": None,
+        "total_pages": None,
+        "sql": sql,
+        "execution_time_ms": round(execution_time_ms, 4),
     }

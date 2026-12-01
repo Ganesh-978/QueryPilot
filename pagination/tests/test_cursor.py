@@ -154,6 +154,14 @@ class TestCursorPaginatorBackwardNavigation:
         page1_back = p.get_page(cursor=page2.previous_cursor, direction="prev")
         assert [o.id for o in page1.results] == [o.id for o in page1_back.results]
 
+    def test_roundtrip_prev_then_next_returns_same_page(self, orders_100):
+        p = CursorPaginator(Order.objects.all(), page_size=20)
+        page1 = p.get_page()
+        page2 = p.get_page(cursor=page1.next_cursor, direction="next")
+        page1_back = p.get_page(cursor=page2.previous_cursor, direction="prev")
+        page2_again = p.get_page(cursor=page1_back.next_cursor, direction="next")
+        assert [o.id for o in page2.results] == [o.id for o in page2_again.results]
+
 
 @pytest.mark.django_db
 class TestCursorPaginatorEdgeCases:

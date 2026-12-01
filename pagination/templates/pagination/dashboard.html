@@ -54,7 +54,13 @@
         OFFSET
       </button>
       <button id="btn-method-cursor" class="btn btn-toggle" data-method="cursor">
-        Cursor
+        Cursor (ID)
+      </button>
+      <button id="btn-method-keyset" class="btn btn-toggle" data-method="keyset">
+        Keyset
+      </button>
+      <button id="btn-method-countless" class="btn btn-toggle" data-method="countless">
+        Countless
       </button>
     </div>
 
@@ -111,6 +117,10 @@
       <span class="metric-label">Records returned</span>
       <span class="metric-value" id="metric-count">—</span>
     </div>
+    <div class="metric-box">
+      <span class="metric-label">Total count</span>
+      <span class="metric-value" id="metric-total">—</span>
+    </div>
   </div>
 
   <!-- SQL display -->
@@ -126,9 +136,29 @@
 <section class="card" id="section-benchmark">
   <h2>3. Benchmark</h2>
   <p class="muted">
-    Compares OFFSET vs cursor at multiple page depths.  Uses warm-up runs
-    and reports median execution time over several iterations.
+    Compares OFFSET, Cursor (ID), Keyset, and Countless pagination at multiple page depths.
+    Uses warm-up runs and reports median execution time over several iterations.
   </p>
+
+  <div class="controls-row" role="group" aria-label="Benchmark strategies">
+    <label>Strategies:</label>
+    <label class="checkbox-label">
+      <input type="checkbox" name="bench-method" value="offset" checked />
+      OFFSET
+    </label>
+    <label class="checkbox-label">
+      <input type="checkbox" name="bench-method" value="cursor" checked />
+      Cursor (ID)
+    </label>
+    <label class="checkbox-label">
+      <input type="checkbox" name="bench-method" value="keyset" checked />
+      Keyset
+    </label>
+    <label class="checkbox-label">
+      <input type="checkbox" name="bench-method" value="countless" checked />
+      Countless
+    </label>
+  </div>
 
   <div class="controls-row">
     <label for="bench-dataset-size">Dataset size:</label>

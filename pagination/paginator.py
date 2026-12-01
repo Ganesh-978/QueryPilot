@@ -48,16 +48,12 @@ class BadCursor(Exception):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _capture_sql() -> str:
-    """Return the SQL of the most recently executed query, or '' if unavailable."""
-    if connection.queries:
-        return connection.queries[-1].get("sql", "")
+def _capture_sql_since(start_index: int) -> str:
+    """Return the SQL of the most recently executed query since start_index, or ''."""
+    queries = connection.queries
+    if len(queries) > start_index:
+        return queries[-1].get("sql", "")
     return ""
-
-
-def _reset_queries() -> None:
-    """Clear the connection query log before a timed section."""
-    connection.queries_log.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -107,18 +103,18 @@ class OffsetPaginator:
         if page_number < 1:
             raise ValueError(f"page_number must be >= 1, got {page_number}")
 
+        t_start = time.perf_counter()
         total_count: int = self.queryset.count()
         total_pages: int = max(1, -(-total_count // self.page_size))  # ceiling division
 
         offset = (page_number - 1) * self.page_size
         limit = self.page_size
 
-        _reset_queries()
-        t_start = time.perf_counter()
+        before_select = len(connection.queries)
         results = list(self.queryset[offset : offset + limit])
         t_end = time.perf_counter()
 
-        sql = _capture_sql()
+        sql = _capture_sql_since(before_select)
         execution_time_ms = (t_end - t_start) * 1000
 
         has_previous = page_number > 1
@@ -241,12 +237,12 @@ class CursorPaginator:
         """Fetch the very first page (no cursor)."""
         fetch_limit = self.page_size + 1
 
-        _reset_queries()
+        before = len(connection.queries)
         t_start = time.perf_counter()
         rows = list(self.queryset.order_by("id")[:fetch_limit])
         t_end = time.perf_counter()
 
-        sql = _capture_sql()
+        sql = _capture_sql_since(before)
         execution_time_ms = (t_end - t_start) * 1000
 
         has_next = len(rows) > self.page_size
@@ -270,14 +266,14 @@ class CursorPaginator:
         """Fetch the page of records with id > cursor_id."""
         fetch_limit = self.page_size + 1
 
-        _reset_queries()
+        before = len(connection.queries)
         t_start = time.perf_counter()
         rows = list(
             self.queryset.filter(id__gt=cursor_id).order_by("id")[:fetch_limit]
         )
         t_end = time.perf_counter()
 
-        sql = _capture_sql()
+        sql = _capture_sql_since(before)
         execution_time_ms = (t_end - t_start) * 1000
 
         has_next = len(rows) > self.page_size
@@ -294,7 +290,7 @@ class CursorPaginator:
             previous_cursor=previous_cursor,
             page_size=self.page_size,
             has_next=has_next,
-            has_previous=True,  # we arrived here via a next_cursor, so there is a prev
+            has_previous=bool(results),  # we arrived here via a next_cursor
             sql=sql,
             execution_time_ms=execution_time_ms,
         )
@@ -309,21 +305,21 @@ class CursorPaginator:
 
         Cursor semantics
         ----------------
-        * next_cursor  — encodes ``cursor_id`` so the caller can go forward
-          back to the page they came from.
+        * next_cursor  — encodes the last id of this page (``results[-1].id``)
+          so the caller can go forward back to the page they came from.
         * previous_cursor — encodes the first id of this backward page so a
           further backward step can be taken.
         """
         fetch_limit = self.page_size + 1
 
-        _reset_queries()
+        before = len(connection.queries)
         t_start = time.perf_counter()
         rows = list(
             self.queryset.filter(id__lt=cursor_id).order_by("-id")[:fetch_limit]
         )
         t_end = time.perf_counter()
 
-        sql = _capture_sql()
+        sql = _capture_sql_since(before)
         execution_time_ms = (t_end - t_start) * 1000
 
         has_previous = len(rows) > self.page_size
@@ -331,8 +327,8 @@ class CursorPaginator:
         # Restore ascending order for the client.
         results = list(reversed(rows))
 
-        # next_cursor: re-encode cursor_id so the caller can get back to where they were.
-        next_cursor = self.encode_cursor(cursor_id) if results else None
+        # next_cursor: encode the last item of this page so forward navigation uses id > results[-1].id.
+        next_cursor = self.encode_cursor(results[-1].id) if results else None
         # previous_cursor: encode the first id of this page for further backward steps.
         previous_cursor = self.encode_cursor(results[0].id) if (has_previous and results) else None
 
@@ -341,7 +337,7 @@ class CursorPaginator:
             next_cursor=next_cursor,
             previous_cursor=previous_cursor,
             page_size=self.page_size,
-            has_next=True,   # we arrived here via a previous_cursor, so there is a next
+            has_next=bool(results),   # we arrived here via a previous_cursor
             has_previous=has_previous,
             sql=sql,
             execution_time_ms=execution_time_ms,
