@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import uuid
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -78,10 +79,10 @@ import pytest
 from django.db.models import F
 from django.utils import timezone
 
-from pagination.models import Order
+from tests.testapp.models import SampleOrder as Order, UUIDRecord
 from querypilot.cursor import BadCursorToken, BadCursorValue, KeysetCursor
 from querypilot.ordering import InvalidOrdering, OrderingInspector
-from querypilot.paginator import KeysetPaginator, VALID_PAGE_SIZES
+from querypilot.paginator import KeysetPaginator
 from querypilot.pages import KeysetPage
 from querypilot.predicate import (
     UnsupportedOrdering,
@@ -166,6 +167,32 @@ class TestKeysetCursorEncoding:
         token = c.encode({"some_date": d}, "next")
         decoded, _ = c.decode(token)
         assert decoded["some_date"] == d
+
+    def test_uuid_roundtrip(self):
+        c = KeysetCursor()
+        uid = uuid.uuid4()
+        token = c.encode({"id": uid}, "next")
+        decoded, direction = c.decode(token)
+        assert decoded["id"] == uid
+        assert isinstance(decoded["id"], uuid.UUID)
+        assert direction == "next"
+
+    def test_malformed_uuid_value_in_payload_raises(self):
+        from django.core import signing
+        c = KeysetCursor()
+        bad_token = signing.dumps({"v": {"id": "uuid:not-a-uuid"}, "d": "next"}, salt=c.salt)
+        with pytest.raises(BadCursorValue, match="UUID"):
+            c.decode(bad_token)
+
+    def test_malformed_datetime_and_decimal_values_raise(self):
+        from django.core import signing
+        c = KeysetCursor()
+        bad_dt = signing.dumps({"v": {"created_at": "dt:invalid"}, "d": "next"}, salt=c.salt)
+        bad_dec = signing.dumps({"v": {"total_amount": "dec:not-a-dec"}, "d": "next"}, salt=c.salt)
+        with pytest.raises(BadCursorValue, match="datetime"):
+            c.decode(bad_dt)
+        with pytest.raises(BadCursorValue, match="Decimal"):
+            c.decode(bad_dec)
 
     def test_none_value_roundtrip(self):
         c = KeysetCursor()
@@ -317,14 +344,14 @@ class TestPredicateBuilder:
 class TestKeysetPaginatorConstruction:
     def test_valid_page_size_accepted(self, db):
         make_orders(5)
-        for ps in VALID_PAGE_SIZES:
+        for ps in (1, 3, 10, 20, 25, 50, 99, 100):
             p = KeysetPaginator(Order.objects.order_by("id"), page_size=ps)
             assert p.page_size == ps
 
-    def test_invalid_page_size_rejected(self, db):
-        make_orders(5)
+    @pytest.mark.parametrize("bad_size", [0, -1, -20, False, True, "20", 1.5])
+    def test_invalid_page_size_rejected(self, db, bad_size):
         with pytest.raises(ValueError, match="page_size"):
-            KeysetPaginator(Order.objects.order_by("id"), page_size=99)
+            KeysetPaginator(Order.objects.order_by("id"), page_size=bad_size)
 
     def test_non_deterministic_ordering_rejected(self, db):
         make_orders(5)
@@ -607,10 +634,10 @@ class TestDescendingAndMixedOrdering:
 class TestPageSizeOne:
     def test_page_size_1_covers_all_records(self, db):
         make_orders(3)
-        p = KeysetPaginator(Order.objects.order_by("id"), page_size=10)
-        # Use page_size=10 but only 3 records to simulate a "small" last page
-        page = p.get_page()
-        assert len(page.results) == 3
+        p = KeysetPaginator(Order.objects.order_by("id"), page_size=1)
+        ids = all_ids_via_forward_traversal(p)
+        expected = list(Order.objects.order_by("id").values_list("id", flat=True))
+        assert ids == expected
 
     def test_page_size_10_on_11_rows_gives_correct_pages(self, db):
         make_orders(11)
@@ -621,6 +648,39 @@ class TestPageSizeOne:
         page2 = p.get_page(cursor=page1.next_cursor)
         assert len(page2.results) == 1
         assert page2.has_next is False
+
+
+@pytest.mark.django_db
+class TestUUIDPrimaryKeyPagination:
+    def _make_uuid_records(self, n: int) -> list[UUIDRecord]:
+        records = [UUIDRecord(label=f"Item {i}") for i in range(n)]
+        return UUIDRecord.objects.bulk_create(records)
+
+    def test_uuid_pk_forward_and_backward_roundtrip(self, db):
+        self._make_uuid_records(15)
+        qs = UUIDRecord.objects.order_by("id")
+        p = KeysetPaginator(qs, page_size=4)
+
+        ids = all_ids_via_forward_traversal(p)
+        expected = list(qs.values_list("id", flat=True))
+        assert ids == expected
+        assert len(ids) == len(set(ids))
+
+        page1 = p.get_page()
+        page2 = p.get_page(cursor=page1.next_cursor, direction="next")
+        page1_back = p.get_page(cursor=page2.previous_cursor, direction="prev")
+        assert [r.id for r in page1_back.results] == [r.id for r in page1.results]
+        page2_again = p.get_page(cursor=page1_back.next_cursor, direction="next")
+        assert [r.id for r in page2_again.results] == [r.id for r in page2.results]
+
+    def test_uuid_compound_ordering_forward_traversal(self, db):
+        self._make_uuid_records(12)
+        qs = UUIDRecord.objects.order_by("-created_at", "id")
+        p = KeysetPaginator(qs, page_size=5)
+        ids = all_ids_via_forward_traversal(p)
+        expected = list(qs.values_list("id", flat=True))
+        assert ids == expected
+        assert len(ids) == len(set(ids))
 
 
 # ---------------------------------------------------------------------------

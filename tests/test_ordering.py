@@ -47,7 +47,7 @@ from querypilot.ordering import (
     OrderingInspector,
     OrderingResult,
 )
-from pagination.models import Order
+from tests.testapp.models import SampleOrder as Order
 
 
 # ---------------------------------------------------------------------------

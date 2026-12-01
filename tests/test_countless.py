@@ -18,7 +18,7 @@ from decimal import Decimal
 
 from django.db import connection
 
-from pagination.models import Order
+from tests.testapp.models import SampleOrder as Order
 from querypilot.countless import CountlessPaginator, CountlessPage
 
 

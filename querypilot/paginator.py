@@ -52,9 +52,6 @@ from querypilot.pages import KeysetPage
 from querypilot.predicate import UnsupportedOrdering, build_backward_predicate, build_forward_predicate
 
 
-VALID_PAGE_SIZES = (10, 20, 50, 100)
-
-
 class KeysetPaginator:
     """
     Keyset paginator for any ordered Django QuerySet.
@@ -65,8 +62,7 @@ class KeysetPaginator:
         A Django ``QuerySet``.  The ordering must be deterministic and must
         not contain nullable fields.
     page_size:
-        Number of records per page.  Must be one of ``VALID_PAGE_SIZES``
-        (10, 20, 50, 100).
+        Number of records per page.  Must be a positive integer (``>= 1``).
     cursor_salt:
         Optional signing salt override.  Defaults to the ``KeysetCursor``
         default (``"querypilot.keyset"``).
@@ -76,7 +72,7 @@ class KeysetPaginator:
     Raises
     ------
     ValueError
-        If ``page_size`` is not in ``VALID_PAGE_SIZES``.
+        If ``page_size`` is not a positive integer (``>= 1``).
     InvalidOrdering
         If the queryset ordering is missing, non-deterministic, or contains
         unsupported expressions.
@@ -91,9 +87,9 @@ class KeysetPaginator:
         cursor_salt: str | None = None,
         cursor_max_age: int | None = None,
     ) -> None:
-        if page_size not in VALID_PAGE_SIZES:
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
             raise ValueError(
-                f"page_size must be one of {VALID_PAGE_SIZES}, got {page_size!r}."
+                f"page_size must be a positive integer (>= 1), got {page_size!r}."
             )
 
         # Analyse ordering — raises InvalidOrdering if unsupported

@@ -19,6 +19,7 @@ converted before signing and restored after decoding:
   ``datetime.datetime`` (aware)   ISO 8601 string         ``"dt:"``
   ``datetime.date``               ISO 8601 string         ``"d:"``
   ``decimal.Decimal``             str                     ``"dec:"``
+  ``uuid.UUID``                   str                     ``"uuid:"``
   int, float, str, bool, None     native (no conversion)  —
   ==============================  ======================  =================
 
@@ -39,6 +40,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import uuid
 from typing import Any
 
 from django.core import signing
@@ -80,6 +82,7 @@ class BadCursorValue(Exception):
 _DT_PREFIX = "dt:"
 _DATE_PREFIX = "d:"
 _DEC_PREFIX = "dec:"
+_UUID_PREFIX = "uuid:"
 
 
 def _serialise_value(value: Any, field_name: str) -> Any:
@@ -99,11 +102,13 @@ def _serialise_value(value: Any, field_name: str) -> Any:
         return _DATE_PREFIX + value.isoformat()
     if isinstance(value, decimal.Decimal):
         return _DEC_PREFIX + str(value)
+    if isinstance(value, uuid.UUID):
+        return _UUID_PREFIX + str(value)
     raise BadCursorValue(
         f"Cannot serialise cursor value for field {field_name!r}: "
         f"unsupported type {type(value).__name__!r}. Supported types are "
         "int, float, str, bool, None, datetime.datetime, datetime.date, "
-        "decimal.Decimal."
+        "decimal.Decimal, uuid.UUID."
     )
 
 
@@ -114,16 +119,38 @@ def _deserialise_value(raw: Any, field_name: str) -> Any:
     Raises
     ------
     BadCursorValue
-        If the raw value contains an unrecognised sentinel prefix.
+        If the raw value contains an invalid sentinel payload.
     """
     if not isinstance(raw, str):
         return raw
     if raw.startswith(_DT_PREFIX):
-        return datetime.datetime.fromisoformat(raw[len(_DT_PREFIX):])
+        try:
+            return datetime.datetime.fromisoformat(raw[len(_DT_PREFIX):])
+        except ValueError as exc:
+            raise BadCursorValue(
+                f"Invalid datetime cursor value for field {field_name!r}: {raw!r}."
+            ) from exc
     if raw.startswith(_DATE_PREFIX):
-        return datetime.date.fromisoformat(raw[len(_DATE_PREFIX):])
+        try:
+            return datetime.date.fromisoformat(raw[len(_DATE_PREFIX):])
+        except ValueError as exc:
+            raise BadCursorValue(
+                f"Invalid date cursor value for field {field_name!r}: {raw!r}."
+            ) from exc
     if raw.startswith(_DEC_PREFIX):
-        return decimal.Decimal(raw[len(_DEC_PREFIX):])
+        try:
+            return decimal.Decimal(raw[len(_DEC_PREFIX):])
+        except decimal.InvalidOperation as exc:
+            raise BadCursorValue(
+                f"Invalid Decimal cursor value for field {field_name!r}: {raw!r}."
+            ) from exc
+    if raw.startswith(_UUID_PREFIX):
+        try:
+            return uuid.UUID(raw[len(_UUID_PREFIX):])
+        except ValueError as exc:
+            raise BadCursorValue(
+                f"Invalid UUID cursor value for field {field_name!r}: {raw!r}."
+            ) from exc
     return raw
 
 
